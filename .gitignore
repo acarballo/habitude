@@ -1,0 +1,20 @@
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+
+# Node
+node_modules/
+dist/
+coverage/
+*.log
+npm-debug.log*
+.npm/
+
+# Entorno: nunca se versiona. Copia .env.example a .env en la raiz.
+.env
+.env.*
+!.env.example
+
+# Editores y sistema
+.idea/
+.DS_Store
+Thumbs.db

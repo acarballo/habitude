@@ -1,0 +1,754 @@
+openapi: 3.1.0
+info:
+  title: Habitude API
+  version: 0.1.0
+  description: |
+    Contrato REST de F-001 (tareas puntuales y vista Hoy con login).
+    Autenticacion por cookie de sesion (HttpOnly, SameSite=Lax) establecida en
+    `/auth/register` y `/auth/login`. Uso solo en red local.
+    Los cuerpos de peticion rechazan propiedades no declaradas (400).
+  contact:
+    name: Equipo Habitude
+servers:
+  - url: http://localhost:3010/api
+    description: Entorno local de desarrollo (red local)
+
+tags:
+  - name: system
+    description: Liveness del servicio.
+  - name: auth
+    description: Registro, acceso, sesion y contrasenas.
+  - name: tasks
+    description: Tareas del usuario autenticado.
+  - name: today
+    description: Vista Hoy.
+  - name: admin
+    description: Gestion de cuentas (solo administrador).
+
+paths:
+  /health:
+    get:
+      tags: [system]
+      summary: Liveness del servicio
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: Servicio operativo
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    example: ok
+
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Crear cuenta (registro libre desde la red local)
+      description: |
+        Crea una cuenta de usuario normal y abre sesion. El email se normaliza a
+        minusculas. Contrasena de 6 a 128 caracteres, sin requisitos de complejidad.
+        No se puede crear una cuenta administradora por esta via.
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '201':
+          description: Cuenta creada y sesion iniciada
+          headers:
+            Set-Cookie:
+              description: Cookie de sesion HttpOnly
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: El email ya esta registrado (P-04)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: EMAIL_ALREADY_REGISTERED
+                message: Ya existe una cuenta con este email.
+
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Iniciar sesion
+      description: |
+        Valida credenciales y abre sesion. Un email inexistente devuelve la misma
+        respuesta que credenciales incorrectas. Tras 5 fallos la cuenta se bloquea
+        15 minutos. Si la cuenta tiene contrasena temporal pendiente, se devuelve
+        `mustChangePassword: true`. La validacion de entrada (p. ej. contrasena de
+        menos de 6 caracteres) devuelve 400.
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '200':
+          description: Sesion iniciada
+          headers:
+            Set-Cookie:
+              description: Cookie de sesion HttpOnly
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Credenciales incorrectas (generico)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: INVALID_CREDENTIALS
+                message: Email o contrasena incorrectos.
+        '423':
+          description: Cuenta bloqueada temporalmente (sin revelar el tiempo)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: ACCOUNT_LOCKED
+                message: Cuenta bloqueada temporalmente.
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Cerrar sesion
+      description: Invalida la sesion actual del dispositivo.
+      operationId: logout
+      responses:
+        '204':
+          description: Sesion cerrada
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/me:
+    get:
+      tags: [auth]
+      summary: Usuario autenticado actual
+      operationId: getMe
+      responses:
+        '200':
+          description: Usuario actual
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/change-password:
+    post:
+      tags: [auth]
+      summary: Cambiar contrasena propia (o contrasena temporal)
+      description: |
+        Requiere la contrasena actual salvo cuando la cuenta tiene contrasena
+        temporal pendiente (`mustChangePassword`), en cuyo caso `currentPassword`
+        es opcional. Invalida las sesiones de otros dispositivos; la sesion actual
+        se mantiene. La contrasena actual incorrecta cuenta como intento fallido.
+      operationId: changePassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '204':
+          description: Contrasena cambiada
+        '400':
+          description: Contrasena actual incorrecta o nueva invalida
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '423':
+          description: Cuenta bloqueada temporalmente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /today:
+    get:
+      tags: [today]
+      summary: Vista Hoy
+      description: |
+        Devuelve hasta 8 tareas pendientes vencidas o que vencen hoy (segun la
+        fecha local del dispositivo), las de mayor peso, con las vencidas primero.
+        `hasMore` indica que hay mas de 8. Requiere cuenta no administradora.
+      operationId: getToday
+      parameters:
+        - name: date
+          in: query
+          required: true
+          description: Fecha local (calendario) del dispositivo, `YYYY-MM-DD` (S-17).
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Vista Hoy calculada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TodayView'
+        '400':
+          description: |
+            Parametro de consulta `date` invalido: ausente, con formato
+            incorrecto o con fecha de calendario no valida. `date` es
+            obligatorio y debe ser una fecha `YYYY-MM-DD` valida.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /tasks:
+    get:
+      tags: [tasks]
+      summary: Listar tareas pendientes
+      description: |
+        Lista las tareas pendientes del usuario. Orden por defecto: fecha limite
+        ascendente (sin fecha al final). Paginacion por cursor. Requiere cuenta no
+        administradora.
+      operationId: listTasks
+      parameters:
+        - name: sort
+          in: query
+          required: false
+          description: Orden (`dueDate` ascendente con sin-fecha al final, o `weight` descendente).
+          schema:
+            type: string
+            enum: [dueDate, weight]
+            default: dueDate
+        - name: limit
+          in: query
+          required: false
+          description: Maximo de resultados por pagina (1..500).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: cursor
+          in: query
+          required: false
+          description: Cursor opaco de la pagina anterior.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Pagina de tareas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskPage'
+        '400':
+          description: |
+            Parametros de consulta invalidos: `cursor` malformado, `limit` fuera
+            de 1..500 o un parametro de query no declarado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/TaskForbidden'
+    post:
+      tags: [tasks]
+      summary: Crear tarea
+      description: |
+        Crea una tarea pendiente. Titulo obligatorio (1..120 tras recortar espacios),
+        fecha limite opcional, peso 1..5 (por defecto 3). Requiere cuenta no
+        administradora.
+      operationId: createTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskInput'
+      responses:
+        '201':
+          description: Tarea creada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/TaskForbidden'
+
+  /tasks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [tasks]
+      summary: Obtener una tarea
+      description: Devuelve la tarea del usuario. 404 tanto si no existe como si es de otro usuario.
+      operationId: getTask
+      responses:
+        '200':
+          description: Tarea
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          description: El id no es un UUID valido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/TaskForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [tasks]
+      summary: Editar tarea
+      description: |
+        Aplica la ultima escritura (gana la ultima escritura). Incrementa `version`
+        y la devuelve para que el cliente detecte refrescos. 404 si ya no existe.
+      operationId: updateTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskPatch'
+      responses:
+        '200':
+          description: Tarea actualizada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/TaskForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [tasks]
+      summary: Borrar tarea
+      description: Borra la tarea. 404 si ya no existe (borrada desde otro dispositivo).
+      operationId: deleteTask
+      responses:
+        '204':
+          description: Tarea borrada
+        '400':
+          description: El id no es un UUID valido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/TaskForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /tasks/{id}/complete:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [tasks]
+      summary: Completar tarea
+      description: |
+        Marca la tarea como completada con la fecha y hora de cierre actuales.
+        Idempotente: si ya estaba completada, conserva la fecha de cierre original.
+        404 si ya no existe.
+      operationId: completeTask
+      responses:
+        '200':
+          description: Tarea completada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          description: El id no es un UUID valido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/TaskForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/accounts:
+    get:
+      tags: [admin]
+      summary: Listar cuentas (solo administrador)
+      description: |
+        Devuelve email, estado de bloqueo y si tiene contrasena temporal pendiente.
+        No incluye tareas ni contadores de tareas.
+      operationId: listAccounts
+      responses:
+        '200':
+          description: Listado de cuentas
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AccountSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/accounts/{id}/unlock:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [admin]
+      summary: Desbloquear cuenta (solo administrador)
+      description: Reinicia el contador de fallos y levanta el bloqueo de inmediato.
+      operationId: unlockAccount
+      responses:
+        '204':
+          description: Cuenta desbloqueada
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/accounts/{id}/reset-password:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [admin]
+      summary: Restablecer contrasena con temporal (solo administrador)
+      description: |
+        Genera una contrasena temporal (se muestra una sola vez), la marca como
+        pendiente de cambio y invalida las sesiones abiertas de la cuenta. No
+        altera el estado de bloqueo.
+      operationId: resetPassword
+      responses:
+        '200':
+          description: Contrasena temporal generada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResetPasswordResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: session
+      description: Cookie de sesion HttpOnly establecida al registrarse o iniciar sesion.
+
+  schemas:
+    Credentials:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          description: Email (se normaliza a minusculas).
+        password:
+          type: string
+          minLength: 6
+          maxLength: 128
+          description: Contrasena (6..128 caracteres, sin requisitos de complejidad).
+
+    ChangePasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [newPassword]
+      properties:
+        currentPassword:
+          type: string
+          description: Requerida salvo que la cuenta tenga contrasena temporal pendiente.
+        newPassword:
+          type: string
+          minLength: 6
+          maxLength: 128
+
+    User:
+      type: object
+      required: [id, email, isAdmin, mustChangePassword]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        isAdmin:
+          type: boolean
+        mustChangePassword:
+          type: boolean
+          description: true cuando hay contrasena temporal pendiente de cambio.
+
+    Task:
+      type: object
+      required: [id, title, weight, version, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          maxLength: 120
+        dueDate:
+          type: string
+          format: date
+          nullable: true
+          description: Fecha limite de calendario (sin hora).
+        weight:
+          type: integer
+          minimum: 1
+          maximum: 5
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: null si esta pendiente.
+        version:
+          type: integer
+          minimum: 1
+          description: Se incrementa en cada escritura (concurrencia).
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    TaskInput:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        dueDate:
+          type: string
+          format: date
+          nullable: true
+        weight:
+          type: integer
+          minimum: 1
+          maximum: 5
+          default: 3
+
+    TaskPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 120
+        dueDate:
+          type: string
+          format: date
+          nullable: true
+        weight:
+          type: integer
+          minimum: 1
+          maximum: 5
+
+    TodayView:
+      type: object
+      required: [date, tasks, hasMore]
+      properties:
+        date:
+          type: string
+          format: date
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+        hasMore:
+          type: boolean
+          description: true si hay mas de 8 tareas vencidas o de hoy.
+
+    TaskPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+        nextCursor:
+          type: string
+          nullable: true
+          description: Cursor para la siguiente pagina; null si no hay mas.
+
+    AccountSummary:
+      type: object
+      required: [id, email, locked, mustChangePassword]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        locked:
+          type: boolean
+        mustChangePassword:
+          type: boolean
+
+    ResetPasswordResponse:
+      type: object
+      required: [temporaryPassword]
+      properties:
+        temporaryPassword:
+          type: string
+          description: Contrasena temporal mostrada una sola vez al administrador.
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        fieldErrors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+
+  responses:
+    BadRequest:
+      description: Solicitud invalida
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: No autenticado o sesion invalida
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: UNAUTHENTICATED
+            message: Sesion no valida.
+    Forbidden:
+      description: Sin permisos (rol o contrasena temporal pendiente)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TaskForbidden:
+      description: |
+        Sin permisos en tareas. Dos causas posibles:
+        - `TASK_ACCESS_FORBIDDEN`: la cuenta administradora no tiene acceso a las tareas.
+        - `PASSWORD_CHANGE_REQUIRED`: la cuenta tiene una contrasena temporal pendiente de cambio.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            adminForbidden:
+              value:
+                code: TASK_ACCESS_FORBIDDEN
+                message: El administrador no tiene acceso a las tareas.
+            passwordChangeRequired:
+              value:
+                code: PASSWORD_CHANGE_REQUIRED
+                message: Debes cambiar la contrasena temporal antes de continuar.
+    NotFound:
+      description: Recurso inexistente o ajeno (respuesta indistinguible)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: TASK_NOT_FOUND
+            message: La tarea no existe o ya no esta disponible.
+
+security:
+  - cookieAuth: []

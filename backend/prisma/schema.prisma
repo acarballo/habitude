@@ -1,0 +1,74 @@
+// Esquema Prisma de Habitude.
+// Provider unico `mysql`: sirve para MySQL 5.7/8.x en desarrollo y MariaDB 11.4 en produccion.
+// Modelos: users y sessions (Slice 2), tasks (Slice 3).
+//
+// Nota sobre `users.admin_slot`: la unicidad del administrador se garantiza con una
+// columna generada + UNIQUE que se crea en la migracion inicial mediante SQL
+// (ADR-0006, MariaDB/MySQL no soportan indices parciales). Prisma no puede expresar
+// columnas generadas en el DSL; se declara como `Unsupported` solo para que Prisma
+// Migrate reconozca la columna y el indice y no los elimine por "drift". El campo
+// no se expone en Prisma Client (se marca como Unsupported) y nunca se escribe
+// desde la aplicacion: lo calcula la base de datos.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                 String    @id @db.Char(36)
+  email              String    @unique @db.VarChar(255)
+  passwordHash       String    @map("password_hash") @db.VarChar(255)
+  mustChangePassword Boolean   @default(false) @map("must_change_password")
+  isAdmin            Boolean   @default(false) @map("is_admin")
+  failedAttempts     Int       @default(0) @map("failed_attempts")
+  lockedUntil        DateTime? @map("locked_until") @db.DateTime(3)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.DateTime(3)
+  adminSlot          Unsupported("TINYINT")? @unique @map("admin_slot")
+  sessions           Session[]
+  tasks              Task[]
+
+  @@map("users")
+}
+
+model Session {
+  tokenHash  String   @id @map("token_hash") @db.Char(64)
+  userId     String   @map("user_id") @db.Char(36)
+  createdAt  DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  lastUsedAt DateTime @default(now()) @map("last_used_at") @db.DateTime(3)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+// Tareas puntuales (Slice 3).
+//
+// - `due_date` es una fecha de calendario sin hora (S-01): DATE en la base y
+//   `YYYY-MM-DD` en la API.
+// - `completed_at` guarda el instante de cierre en UTC (P-17); `null` = pendiente.
+// - `version` soporta la concurrencia de ultima escritura (ADR-0004): se
+//   incrementa en cada escritura y se devuelve para el aviso de refresco.
+// - `weight` se valida en la aplicacion (1..5, P-02).
+// - Indices alineados con el diseno para el listado de pendientes y la vista Hoy (P-11).
+model Task {
+  id          String    @id @db.Char(36)
+  userId      String    @map("user_id") @db.Char(36)
+  title       String    @db.VarChar(120)
+  dueDate     DateTime? @map("due_date") @db.Date
+  weight      Int       @default(3) @db.TinyInt
+  completedAt DateTime? @map("completed_at") @db.DateTime(3)
+  version     Int       @default(1)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.DateTime(3)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, completedAt, dueDate, weight], map: "tasks_pending_due_weight_idx")
+  @@index([userId, completedAt, dueDate], map: "tasks_pending_due_idx")
+  @@map("tasks")
+}

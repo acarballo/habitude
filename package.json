@@ -1,0 +1,24 @@
+{
+  "name": "habitude",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Gestor personal de tareas puntuales con vista Hoy (API Fastify + SPA Angular).",
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "npm run dev --workspace backend",
+    "dev:frontend": "npm run start --workspace frontend",
+    "build": "npm run build --workspace backend && npm run build --workspace frontend",
+    "lint": "npm run lint --workspace backend && npm run lint --workspace frontend",
+    "typecheck": "npm run typecheck --workspace backend && npm run typecheck --workspace frontend",
+    "test": "npm run test --workspace backend && npm run test --workspace frontend",
+    "db:check": "npm run db:check --workspace backend",
+    "db:migrate": "prisma migrate deploy --schema backend/prisma/schema.prisma",
+    "prisma:generate": "npm run prisma:generate --workspace backend"
+  }
+}
