@@ -30,6 +30,14 @@ export function createPrismaUserRepository(prisma: PrismaClient): UserRepository
       return prisma.user.findUnique({ where: { email }, select: userSelect });
     },
 
+    async findById(id: string): Promise<UserRecord | null> {
+      return prisma.user.findUnique({ where: { id }, select: userSelect });
+    },
+
+    async listAll(): Promise<UserRecord[]> {
+      return prisma.user.findMany({ select: userSelect, orderBy: { email: 'asc' } });
+    },
+
     async findAdministrator(): Promise<UserRecord | null> {
       return prisma.user.findFirst({ where: { isAdmin: true }, select: userSelect });
     },
@@ -68,6 +76,15 @@ export function createPrismaUserRepository(prisma: PrismaClient): UserRepository
           failedAttempts: 0,
           lockedUntil: null,
         },
+      });
+    },
+
+    async applyTemporaryPassword(id: string, passwordHash: string): Promise<void> {
+      await prisma.user.update({
+        where: { id },
+        // No se tocan `failed_attempts` ni `locked_until`: el restablecimiento no
+        // altera el bloqueo (contrato `resetPassword`, P-20, S-32).
+        data: { passwordHash, mustChangePassword: true },
       });
     },
   };
@@ -109,6 +126,10 @@ export function createPrismaSessionRepository(prisma: PrismaClient): SessionRepo
       await prisma.session.deleteMany({
         where: { userId, tokenHash: { not: keepTokenHash } },
       });
+    },
+
+    async deleteAllForUser(userId: string): Promise<void> {
+      await prisma.session.deleteMany({ where: { userId } });
     },
   };
 }

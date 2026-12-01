@@ -1,4 +1,5 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyServerOptions } from 'fastify';
+import { DefaultAdminService } from '../../src/admin/service.js';
 import { systemClock, type Clock } from '../../src/auth/clock.js';
 import { DefaultAuthService } from '../../src/auth/service.js';
 import { buildApp } from '../../src/app.js';
@@ -155,10 +156,14 @@ export interface TaskTestFixture {
   readonly auth: DefaultAuthService;
   readonly tasks: DefaultTaskService;
   readonly today: DefaultTodayService;
+  readonly admin: DefaultAdminService;
   readonly cookieName: string;
 }
 
-export function createTaskTestFixture(start?: string | Date): TaskTestFixture {
+export function createTaskTestFixture(
+  start?: string | Date,
+  logger?: FastifyServerOptions['logger'],
+): TaskTestFixture {
   const users = new InMemoryUserRepository();
   const sessions = new InMemorySessionRepository(users);
   const clock = new FakeClock(start);
@@ -171,11 +176,19 @@ export function createTaskTestFixture(start?: string | Date): TaskTestFixture {
   const taskRepository = new InMemoryTaskRepository(clock);
   const tasks = new DefaultTaskService({ tasks: taskRepository, clock });
   const today = new DefaultTodayService({ tasks: taskRepository });
+  const admin = new DefaultAdminService({
+    users,
+    sessions,
+    clock,
+    passwordHasher: fakePasswordHasher,
+  });
   const cookieName = 'session';
   const app = buildApp({
+    logger: logger ?? false,
     auth: { auth, cookieName },
     tasks: { auth, cookieName, tasks },
     today: { auth, cookieName, today },
+    admin: { auth, cookieName, admin },
   });
   return {
     app,
@@ -186,6 +199,7 @@ export function createTaskTestFixture(start?: string | Date): TaskTestFixture {
     auth,
     tasks,
     today,
+    admin,
     cookieName,
   };
 }

@@ -23,6 +23,19 @@ export class InMemoryUserRepository implements UserRepository {
     return this.byEmail.get(email) ?? null;
   }
 
+  async findById(id: string): Promise<UserRecord | null> {
+    for (const user of this.byEmail.values()) {
+      if (user.id === id) {
+        return user;
+      }
+    }
+    return null;
+  }
+
+  async listAll(): Promise<UserRecord[]> {
+    return [...this.byEmail.values()].sort((a, b) => a.email.localeCompare(b.email));
+  }
+
   async findAdministrator(): Promise<UserRecord | null> {
     for (const user of this.byEmail.values()) {
       if (user.isAdmin) {
@@ -79,6 +92,21 @@ export class InMemoryUserRepository implements UserRepository {
           mustChangePassword: false,
           failedAttempts: 0,
           lockedUntil: null,
+        });
+        return;
+      }
+    }
+    throw new Error(`usuario no encontrado: ${id}`);
+  }
+
+  async applyTemporaryPassword(id: string, passwordHash: string): Promise<void> {
+    for (const [email, user] of this.byEmail) {
+      if (user.id === id) {
+        // Solo cambia el hash y la marca; el bloqueo se mantiene (P-20, S-32).
+        this.byEmail.set(email, {
+          ...user,
+          passwordHash,
+          mustChangePassword: true,
         });
         return;
       }
@@ -143,6 +171,14 @@ export class InMemorySessionRepository implements SessionRepository {
   async deleteAllForUserExcept(userId: string, keepTokenHash: string): Promise<void> {
     for (const [tokenHash, session] of this.sessions) {
       if (session.userId === userId && tokenHash !== keepTokenHash) {
+        this.sessions.delete(tokenHash);
+      }
+    }
+  }
+
+  async deleteAllForUser(userId: string): Promise<void> {
+    for (const [tokenHash, session] of this.sessions) {
+      if (session.userId === userId) {
         this.sessions.delete(tokenHash);
       }
     }

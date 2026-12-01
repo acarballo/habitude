@@ -26,6 +26,9 @@ export interface NewUser {
 
 export interface UserRepository {
   findByEmail(email: string): Promise<UserRecord | null>;
+  findById(id: string): Promise<UserRecord | null>;
+  /** Todas las cuentas (listado del administrador, Slice 6). */
+  listAll(): Promise<UserRecord[]>;
   /** Primer (y unico) usuario con `isAdmin = true`. */
   findAdministrator(): Promise<UserRecord | null>;
   /** @throws error con `code === 'P2002'` si el email ya existe (carrera). */
@@ -40,6 +43,12 @@ export interface UserRepository {
    * (un cambio correcto equivale a un acceso correcto, S-21).
    */
   updatePassword(id: string, passwordHash: string): Promise<void>;
+  /**
+   * Restablecimiento por el administrador (Slice 6): fija el hash de la
+   * contrasena temporal y marca `must_change_password = true`. **No** altera el
+   * bloqueo (`failed_attempts`/`locked_until`), segun el contrato y P-20/S-32.
+   */
+  applyTemporaryPassword(id: string, passwordHash: string): Promise<void>;
 }
 
 export interface SessionRecord {
@@ -64,4 +73,9 @@ export interface SessionRepository {
    * contrasena propia, P-12 / S-20).
    */
   deleteAllForUserExcept(userId: string, keepTokenHash: string): Promise<void>;
+  /**
+   * Borra todas las sesiones del usuario (al restablecer su contrasena por el
+   * administrador, S-32).
+   */
+  deleteAllForUser(userId: string): Promise<void>;
 }

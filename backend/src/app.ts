@@ -4,6 +4,7 @@ import Fastify, {
   type FastifyServerOptions,
 } from 'fastify';
 import { registerErrorHandler } from './http/error-handler.js';
+import { adminRoutes, type AdminRoutesOptions } from './routes/admin.js';
 import { authRoutes, type AuthRoutesOptions } from './routes/auth.js';
 import { healthRoutes } from './routes/health.js';
 import { taskRoutes, type TaskRoutesOptions } from './routes/tasks.js';
@@ -27,6 +28,11 @@ export interface BuildAppOptions {
    * registran.
    */
   readonly today?: TodayRoutesOptions;
+  /**
+   * Servicio de administracion. Si se omite, las rutas `/api/admin/*` no se
+   * registran.
+   */
+  readonly admin?: AdminRoutesOptions;
 }
 
 /**
@@ -63,6 +69,10 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
 
   if (options.today !== undefined) {
     app.register(todayRoutes, { prefix: '/api', ...options.today });
+  }
+
+  if (options.admin !== undefined) {
+    app.register(adminRoutes, { prefix: '/api', ...options.admin });
   }
 
   return app;

@@ -82,4 +82,12 @@ export const errors = {
   taskAccessForbiddenForAdmin(): AppError {
     return new AppError(403, 'TASK_ACCESS_FORBIDDEN', 'El administrador no tiene acceso a las tareas.');
   },
+  /** Un usuario normal intenta usar `/admin/*` (FE-16). */
+  adminAccessRequired(): AppError {
+    return new AppError(403, 'ADMIN_ACCESS_REQUIRED', 'Se requiere una cuenta de administrador.');
+  },
+  /** Cuenta inexistente en una operacion de administracion (FE-17, CL-29). */
+  accountNotFound(): AppError {
+    return new AppError(404, 'ACCOUNT_NOT_FOUND', 'La cuenta no existe.');
+  },
 } as const;

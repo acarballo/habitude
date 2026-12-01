@@ -60,6 +60,22 @@ export async function requireTaskAccess(request: FastifyRequest): Promise<void> 
   }
 }
 
+/**
+ * Guarda de los endpoints `/admin/*` (Slice 6): exige sesion valida (401) y
+ * cuenta administradora (403). El administrador sigue sujeto a las reglas de
+ * bloqueo, pero una sesion ya abierta no se ve afectada por el bloqueo del
+ * acceso (S-33).
+ */
+export async function requireAdministrator(request: FastifyRequest): Promise<void> {
+  const context = request.authContext;
+  if (context === null) {
+    throw errors.unauthenticated();
+  }
+  if (!context.user.isAdmin) {
+    throw errors.adminAccessRequired();
+  }
+}
+
 /** Devuelve el contexto o lanza 401 (para rutas con `createSessionGuard`). */
 export function getAuthContext(request: FastifyRequest): AuthContext {
   if (request.authContext === null) {

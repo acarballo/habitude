@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
+import { DefaultAdminService } from './admin/service.js';
 import { buildApp } from './app.js';
 import { argon2PasswordHasher } from './auth/password.js';
 import {
@@ -82,6 +83,7 @@ async function main(): Promise<void> {
   const taskRepository = createPrismaTaskRepository(prisma);
   const tasks = new DefaultTaskService({ tasks: taskRepository });
   const today = new DefaultTodayService({ tasks: taskRepository });
+  const admin = new DefaultAdminService({ users, sessions });
 
   const app = buildApp({
     logger: {
@@ -98,6 +100,7 @@ async function main(): Promise<void> {
     auth: { auth, cookieName: config.sessionCookieName },
     tasks: { auth, cookieName: config.sessionCookieName, tasks },
     today: { auth, cookieName: config.sessionCookieName, today },
+    admin: { auth, cookieName: config.sessionCookieName, admin },
   });
 
   let shuttingDown = false;
