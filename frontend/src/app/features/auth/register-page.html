@@ -1,0 +1,45 @@
+<section class="auth-card" aria-labelledby="register-title">
+  <h1 id="register-title">Crear cuenta</h1>
+  <p class="hint">Registro libre desde la red local. Solo se piden email y contrasena.</p>
+
+  <form (submit)="onSubmit($event)" novalidate>
+    @if (formError(); as message) {
+      <p class="form-error" role="alert">{{ message }}</p>
+    }
+
+    <div class="field">
+      <label for="register-email">Email</label>
+      <input
+        id="register-email"
+        type="email"
+        autocomplete="email"
+        [formField]="form.email"
+        [attr.aria-invalid]="emailError() !== null"
+        [attr.aria-describedby]="emailError() !== null ? 'register-email-error' : null"
+      />
+      @if (emailError(); as message) {
+        <p id="register-email-error" class="field-error" role="alert">{{ message }}</p>
+      }
+    </div>
+
+    <div class="field">
+      <label for="register-password">Contrasena</label>
+      <input
+        id="register-password"
+        type="password"
+        autocomplete="new-password"
+        [formField]="form.password"
+        [attr.aria-invalid]="passwordError() !== null"
+        [attr.aria-describedby]="passwordError() !== null ? 'register-password-error' : null"
+      />
+      <p class="hint">Minimo 6 caracteres.</p>
+      @if (passwordError(); as message) {
+        <p id="register-password-error" class="field-error" role="alert">{{ message }}</p>
+      }
+    </div>
+
+    <button type="submit" class="primary">Crear cuenta</button>
+  </form>
+
+  <p class="switch">Ya tienes cuenta? <a routerLink="/login">Iniciar sesion</a></p>
+</section>

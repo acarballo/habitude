@@ -1,0 +1,80 @@
+<section class="page" aria-labelledby="task-form-title">
+  <div class="page-header">
+    <h1 id="task-form-title">{{ editing() ? 'Editar tarea' : 'Nueva tarea' }}</h1>
+    <a class="button secondary" routerLink="/pending">Volver a pendientes</a>
+  </div>
+
+  @if (loading()) {
+    <p role="status">Cargando tarea...</p>
+  } @else {
+    @if (error(); as message) {
+      <div class="error-state" role="alert">
+        <p>{{ message }}</p>
+        <a class="button secondary" routerLink="/pending">Volver a pendientes</a>
+      </div>
+    }
+
+    <form class="card" (submit)="onSubmit($event)" novalidate>
+      <div class="field">
+        <label for="task-title">Titulo</label>
+        <input
+          id="task-title"
+          type="text"
+          autocomplete="off"
+          [formField]="form.title"
+          [attr.aria-invalid]="titleError() !== null"
+          [attr.aria-describedby]="titleError() !== null ? 'task-title-error' : 'task-title-hint'"
+        />
+        <p id="task-title-hint" class="hint">Obligatorio, hasta 120 caracteres.</p>
+        @if (titleError(); as message) {
+          <p id="task-title-error" class="field-error" role="alert">{{ message }}</p>
+        }
+      </div>
+
+      <div class="field">
+        <label for="task-due-date">Fecha limite (opcional)</label>
+        <input
+          id="task-due-date"
+          type="date"
+          [formField]="form.dueDate"
+          [attr.aria-invalid]="dueDateError() !== null"
+          [attr.aria-describedby]="dueDateError() !== null ? 'task-due-date-error' : null"
+        />
+        <p class="hint">Dejala vacia si la tarea no tiene fecha.</p>
+        @if (dueDateError(); as message) {
+          <p id="task-due-date-error" class="field-error" role="alert">{{ message }}</p>
+        }
+      </div>
+
+      <div class="field">
+        <label for="task-weight">Peso</label>
+        <select
+          id="task-weight"
+          [formField]="form.weight"
+          [attr.aria-invalid]="weightError() !== null"
+          [attr.aria-describedby]="weightError() !== null ? 'task-weight-error' : 'task-weight-hint'"
+        >
+          @for (weight of weights; track weight) {
+            <option [value]="weight">{{ weight }}</option>
+          }
+        </select>
+        <p id="task-weight-hint" class="hint">
+          De 1 a 5; por defecto 3. Un peso mayor aparece antes en la vista Hoy.
+        </p>
+        @if (weightError(); as message) {
+          <p id="task-weight-error" class="field-error" role="alert">{{ message }}</p>
+        }
+      </div>
+
+      <div class="actions">
+        <button type="submit" class="primary" [disabled]="saving()">
+          {{ saving() ? 'Guardando...' : 'Guardar tarea' }}
+        </button>
+        <a class="button secondary" routerLink="/pending">Cancelar</a>
+        @if (editing()) {
+          <button type="button" class="danger" (click)="remove()">Borrar tarea</button>
+        }
+      </div>
+    </form>
+  }
+</section>

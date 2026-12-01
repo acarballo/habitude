@@ -2,7 +2,7 @@
 feature_id: F-001
 owner: qa
 estado: parcial
-actualizado: 2026-11-30
+actualizado: 2026-12-01
 ---
 
 # Plan de pruebas: Tareas puntuales y vista Hoy — Slices 2 y 3 (usuarios/autenticacion y tareas)
@@ -377,3 +377,155 @@ administrador (sigue NO VERIFICADO hasta el Slice 6), UI de cambio de contrasena
 
 Los casos TC-59 a TC-68 quedaron **PASS**. Detalle y evidencia en
 `revision-qa.md` (secciones "Slice 4 — cierre D-08" y "Slice 5 — Cambio de contrasena").
+
+# Plan de pruebas: Slice 6 — Administracion de cuentas (backend, sin UI) (2026-11-30)
+
+Complementa los planes anteriores. Verifica CA-12, CL-20, CL-28, CL-29, FE-15, FE-16, FE-17 y
+S-30 a S-33, ademas de la guarda `403 TASK_ACCESS_FORBIDDEN` del administrador por API (CA-09),
+el contrato de `/api/admin/*` y la no exposicion de tareas. No repite lo ya cubierto.
+
+## Alcance
+
+- Listado de cuentas (`GET /api/admin/accounts`), desbloqueo (`POST .../unlock`) y
+  restablecimiento con temporal (`POST .../reset-password`) segun `docs/api/openapi.yaml`.
+- Guarda de administracion: `401 UNAUTHENTICATED` sin sesion; `403 ADMIN_ACCESS_REQUIRED` para
+  usuario no administrador.
+- Desbloqueo antes de los 15 minutos (CL-20) y desbloqueo de la propia cuenta administradora (S-33).
+- Temporal: mostrada una sola vez, guardada hasheada, `must_change_password = true`, obliga al
+  cambio antes de tareas (S-30), invalida todas las sesiones de la cuenta objetivo (S-32).
+- Restablecimiento que **no** altera el bloqueo (CL-28, P-20).
+- `404 ACCOUNT_NOT_FOUND` para id desconocido sin crear nada (CL-29, FE-17).
+- `403 TASK_ACCESS_FORBIDDEN` del administrador en `/tasks` y `/today` (CA-09, FE-15).
+- Las respuestas de administracion no exponen tareas ni campos fuera de `AccountSummary`.
+- La contrasena temporal no aparece en logs.
+- Contrato: coincidencia de codigos HTTP; los codigos `ADMIN_ACCESS_REQUIRED` y
+  `ACCOUNT_NOT_FOUND` **no** estan enumerados en `openapi.yaml` (se verifica su existencia en vivo).
+
+Fuera de alcance: UI de administracion (Slice 7), helmet/rate-limit, PWA y E2E.
+
+## Casos de prueba (Slice 6)
+
+| ID | Criterio | Escenario | Tipo | Resultado esperado |
+| --- | --- | --- | --- | --- |
+| TC-69 | CA-12 / CL-20 | Cuenta bloqueada (5 fallos); admin la desbloquea antes de 15 min | API + BD | `204` vacio; `failed_attempts=0`, `locked_until=null`; el login vuelve a funcionar |
+| TC-70 | CA-12 / S-31 | Restablecimiento de contrasena | API + BD | `200 { temporaryPassword }`, >= 6 caracteres, guardada **hasheada**, `must_change_password=true` |
+| TC-71 | S-32 | Restablecer a una cuenta con 2 sesiones abiertas | API + BD | Ambas sesiones dejan de valer (`/me` 401); 0 sesiones de la cuenta |
+| TC-72 | S-30 / FP-13 | Entrar con la temporal y llamar `/tasks` antes de cambiarla | API | `403 PASSWORD_CHANGE_REQUIRED`; tras cambiarla, `/tasks` pasa a 200 |
+| TC-73 | CL-28 / P-20 | Restablecer una cuenta bloqueada | API | El bloqueo se conserva; la temporal da `423 ACCOUNT_LOCKED` hasta desbloquear; ya no al desbloquear |
+| TC-74 | S-33 / P-21 | 5 fallos sobre la cuenta administrador y desbloqueo de si mismo | API + BD | Mismas reglas de bloqueo; el admin puede desbloquear su propia cuenta (204) |
+| TC-75 | CL-29 / FE-17 | `unlock`/`reset-password` con id inexistente | API | `404 ACCOUNT_NOT_FOUND`; no se crea nada |
+| TC-76 | FE-16 | Los tres endpoints sin cookie | API | `401 UNAUTHENTICATED` |
+| TC-77 | FE-15 / FE-16 | Los tres endpoints con sesion de usuario normal | API | `403 ADMIN_ACCESS_REQUIRED`; no cambia nada |
+| TC-78 | CA-09 / FE-15 | Administrador sobre `/tasks` y `/today` | API | `403 TASK_ACCESS_FORBIDDEN` |
+| TC-79 | FE-15 / P-08 | Forma del listado de cuentas | API | Solo `id,email,locked,mustChangePassword`; sin tareas ni contadores |
+| TC-80 | S-31 | Logs emitidos durante el restablecimiento | Logs | No contienen la temporal ni el hash |
+| TC-81 | Contrato | Comparar `/api/admin/*` con `openapi.yaml` | Manual | `200/204/401/403/404` coinciden; `ADMIN_ACCESS_REQUIRED` y `ACCOUNT_NOT_FOUND` no enumerados |
+| TC-82 | Regresion | `401/403` en vivo con API arrancada desde build | API | Conforme |
+
+## Entorno y datos (Slice 6)
+
+- API arrancada desde el build (`npm run start --workspace backend`) en 3010; `GET /api/health` =
+  200; detenida al terminar. El arranque cargo `.env` internamente; QA no leyo `.env`.
+- Usuario desechable `qa.slice6.<ts>@test.local`, borrado al terminar (usuario + sesiones).
+- **Sin credencial de administrador**: no se leyo `.env` ni se adivino la contrasena. Las rutas
+  admin autenticadas y la guarda CA-09 quedan para repeticion cuando el PM facilite la credencial.
+- Scripts temporales de smoke/limpieza en `backend/scripts/` eliminados al terminar.
+
+## Resultados
+
+Los casos con sesion de administrador se cubren por tests de integracion (Fastify `inject` +
+repositorios en memoria). TC-76 a TC-79 y TC-82 se verificaron ademas por API en vivo. TC-78,
+y la parte en vivo de TC-69 a TC-75, quedan **NO VERIFICADO** por falta de credencial. Detalle en
+`revision-qa.md` (seccion "Slice 6 — Administracion de cuentas").
+
+---
+
+# Plan de pruebas: Slice 7 — Interfaz Angular E2E contra API y MySQL reales (2026-12-01)
+
+Complementa los planes anteriores con la verificacion **en navegador** (Playwright) de la SPA
+Angular contra el backend y MySQL reales. No repite la logica ya cubierta por API en slices previos;
+verifica la interfaz y los flujos de extremo a extremo.
+
+## Alcance
+
+- Arranque de API (build, 3010) y frontend (`ng serve`, 4200, proxy `/api` -> 3010); `GET
+  /api/health` 200 en ambos.
+- CA-01 (registro y login desde navegador, error generico), CA-02 (formulario de tarea: titulo
+  obligatorio junto al campo, peso por defecto 3), CA-03 (completar y salir de pendientes).
+- CA-04 a CA-08 (Hoy en UI: vencidas primero, sin relleno, maximo 8, aviso "Hay mas tareas para
+  hoy", accion "Ver todas las pendientes"; listado completo en `/pending`).
+- CA-09 (aislamiento entre dos usuarios en navegador), CA-10 (360 px sin scroll horizontal en
+  login/Hoy/pendientes/formulario/administracion y zoom/texto 200 % en Hoy), CA-11 (bloqueo en UI),
+  CA-13/CA-14 (cambio de contrasena e invalidacion de la otra sesion), FP-13 (temporal obligatoria),
+  CA-16 (aviso de refresco por version).
+- Administracion en UI (listado, desbloqueo, restablecimiento temporal mostrada una vez/no
+  persistida, admin sin botones de tareas) y cierre en vivo del Slice 6
+  (`403 TASK_ACCESS_FORBIDDEN`).
+- Accesibilidad basica: etiquetas visibles y asociadas, foco, anuncios `alert`/`status`, areas
+  tactiles de 44 px.
+
+Fuera de alcance: helmet/rate-limit, servido estatico de la SPA por Fastify, PWA instalable.
+
+## Estrategia
+
+1. **Automatizada**: `npm test`, `npm run lint`, `npm run typecheck`, `npm run build` en verde.
+2. **E2E en navegador (Playwright)**: un contexto de navegador aislado por sesion (usuario A,
+   usuario B, invitado, segundo dispositivo de A) para no mezclar cookies. Datos sembrados por API
+   desde el propio contexto para controlar fechas/pesos.
+3. **Persistencia**: contraste con MySQL (tareas, `completed_at`, `version`, `must_change_password`)
+   mediante script temporal de lectura/limpieza con Prisma (sin imprimir `.env`).
+4. **Accesibilidad/responsive**: medicion de `scrollWidth` vs `innerWidth` a 360 px y con
+   zoom/texto al 200 %; alturas de controles (44 px); `label[for]` = `id`; roles de anuncio.
+5. **Administracion**: requiere credencial. Si no se dispone de ella sin leer `.env`, se marca
+   **NO VERIFICADO** (no se usa una pestana con `/api` simulado como evidencia).
+6. **Limpieza**: borrado de usuarios `qa.slice7.*` (cascade de tareas y sesiones), comprobacion de
+   base limpia y detencion de los servidores arrancados por QA.
+
+## Casos de prueba (Slice 7)
+
+| ID | Criterio | Escenario | Tipo | Resultado esperado |
+| --- | --- | --- | --- | --- |
+| TC-83 | CA-01 | Registro de usuario nuevo desde `/register` (navegador) | E2E | 201 y aterriza en Hoy vacio (FA-01) |
+| TC-84 | CA-01 | Login desde navegador con credenciales correctas | E2E | 200 y aterriza en Hoy |
+| TC-85 | CA-01 | Login con contrasena incorrecta | E2E | Mensaje generico `role=alert` "Email o contrasena incorrectos." |
+| TC-86 | CA-01 | Registro con email ya existente | E2E/API | Error junto al campo email; no crea segunda cuenta |
+| TC-87 | CA-02 | Formulario de tarea: peso por defecto y titulo vacio | E2E | Peso 3 preseleccionado; error de titulo junto al campo |
+| TC-88 | CA-02 | Crear tarea valida (peso/fecha) | E2E | 201 y vuelve a Hoy/pendientes con la tarea |
+| TC-89 | CA-03 | Completar tarea desde pendientes | E2E + BD | Sale de pendientes; `completedAt` con hora; `version` +1 |
+| TC-90 | CA-04 | Hoy: vencidas antes que las de hoy | E2E | Orden vencidas -> hoy; subtitulo con dia local |
+| TC-91 | CA-05 | Hoy excluye sin fecha y futuras | E2E | No aparecen aun con peso alto |
+| TC-92 | CA-06 | Hoy con 10 candidatas | E2E | Muestra como maximo 8 |
+| TC-93 | CA-07 | Mas de 8: top por peso + aviso | E2E | 8 de mayor peso; aviso `role=status` |
+| TC-94 | CA-08 | "Ver todas las pendientes" | E2E | Abre `/pending` con las excluidas de Hoy |
+| TC-95 | CA-09 | Usuario B opera sobre tarea de A | E2E/API | 404 `TASK_NOT_FOUND`; B no ve tareas de A |
+| TC-96 | CA-10 | 360 px en login/Hoy/pendientes/formulario | E2E | `scrollWidth == innerWidth`; controles 44 px |
+| TC-97 | CA-10 | 360 px en `/admin` | E2E | Sin scroll horizontal (requiere credencial) |
+| TC-98 | CA-10 | Zoom/texto 200 % en Hoy | E2E | Sin scroll horizontal, acciones presentes |
+| TC-99 | CA-11 | 5 intentos fallidos en UI | E2E | 4 genericos + 5.o "Cuenta bloqueada temporalmente." sin tiempo |
+| TC-100 | CA-13 | Cambio desde A invalida otra sesion (B) | E2E/API | A sigue; B -> 401 |
+| TC-101 | CA-14 | Nueva corta, cambio valido, sin sesion | E2E/API | Mensaje minimo 6; cambia; antigua 401 / nueva 200; sin sesion 401 |
+| TC-102 | FP-13 | Estado con temporal pendiente | E2E/API | Redirige a cambio; sin tareas (403); tras cambiar, acceso |
+| TC-103 | CA-16 | Escritura remota y "Actualizar" en Hoy | E2E | Banner de refresco; ultima escritura gana; sin 409 |
+| TC-104 | CA-12 | Listado, desbloqueo y restablecimiento (admin) | E2E | Temporal mostrada una vez, no persistida; sin botones de tareas |
+| TC-105 | Slice 6 | `403 TASK_ACCESS_FORBIDDEN` del admin en `/tasks` y `/today` | E2E/API | 403 con sesion de administrador |
+| TC-106 | Accesibilidad | Etiquetas, foco, anuncios y 44 px | E2E | Conforme |
+| TC-107 | Accesibilidad/UX | Navegacion directa a `/register` | E2E | Muestra el registro (si redirige a `/login`, defecto) |
+
+## Entorno y datos (Slice 7)
+
+- API desde build en 3010 y frontend `ng serve` en 4200 (proxy `/api` -> 3010); `GET /api/health`
+  200 en ambos; detenidos al terminar.
+- Usuarios desechables `qa.slice7.*@test.local`, contrasenas no reales
+  (`Secreta-123`, `NuevaClave-456`, `B-Nueva-789`); borrados al terminar (cascade de tareas y
+  sesiones).
+- Sin lectura ni impresion de `.env`; scripts temporales de lectura/limpieza eliminados.
+- **Administracion**: sin credencial no se leyo `.env`; los casos `TC-97`, `TC-104` y `TC-105`
+  quedan **NO VERIFICADO** en vivo hasta que el PM facilite el acceso por un canal seguro.
+- No se usa como evidencia una pestana `/admin` con `/api` simulado (sesion residual de Playwright).
+
+## Resultados
+
+Ver `revision-qa.md` (seccion "Slice 7 — Interfaz Angular"). Los criterios de usuario (TC-83 a
+TC-102, TC-103 y TC-106) quedaron **PASS**; TC-97, TC-104 y TC-105 (administracion) quedaron
+**NO VERIFICADO**; TC-107 destapo el defecto **D-09** (navegar/refrescar `/register` redirige a
+`/login`). El 360 px de login/Hoy/pendientes/formulario y la accesibilidad basica se verificaron.

@@ -1,0 +1,54 @@
+<section class="page" aria-labelledby="pending-title">
+  <div class="page-header">
+    <div>
+      <h1 id="pending-title">Tareas pendientes</h1>
+      <p class="subtitle">Orden por fecha limite; las tareas sin fecha quedan al final.</p>
+    </div>
+    <div class="actions">
+      <a class="button primary" routerLink="/tasks/new">Nueva tarea</a>
+      <a class="button secondary" routerLink="/today">Volver a Hoy</a>
+    </div>
+  </div>
+
+  <div class="field">
+    <label for="pending-sort">Ordenar por</label>
+    <select id="pending-sort" [value]="sort()" (change)="changeSort($event)">
+      <option value="dueDate">Fecha limite</option>
+      <option value="weight">Peso</option>
+    </select>
+  </div>
+
+  @if (loading()) {
+    <p role="status">Cargando tareas pendientes...</p>
+  } @else if (error(); as message) {
+    <div class="error-state" role="alert">
+      <p>{{ message }}</p>
+      <button type="button" class="secondary" (click)="load(true)">Reintentar</button>
+    </div>
+  } @else if (items().length === 0) {
+    <div class="card empty-state">
+      <h2>No tienes tareas pendientes</h2>
+      <p>Crea una tarea para empezar a organizar tu dia.</p>
+      <a class="button primary" routerLink="/tasks/new">Nueva tarea</a>
+    </div>
+  } @else {
+    <ul class="task-list">
+      @for (task of items(); track task.id) {
+        <li>
+          <app-task-item
+            [task]="task"
+            [day]="day()"
+            (complete)="complete($event)"
+            (remove)="remove($event)"
+          />
+        </li>
+      }
+    </ul>
+
+    @if (nextCursor() !== null) {
+      <button type="button" class="secondary" (click)="load(false)" [disabled]="loadingMore()">
+        {{ loadingMore() ? 'Cargando...' : 'Ver mas pendientes' }}
+      </button>
+    }
+  }
+</section>

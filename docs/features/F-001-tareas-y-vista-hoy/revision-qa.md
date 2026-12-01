@@ -2,16 +2,18 @@
 feature_id: F-001
 owner: qa
 estado: parcial
-actualizado: 2026-11-30
+actualizado: 2026-12-01
 ---
 
 # Revision QA: Tareas puntuales y vista Hoy
 
-> Este informe acumula las revisiones parciales del feature F-001:
-> **Slice 2 (usuarios y autenticacion)**, **Slice 3 (tareas puntuales)** y su
-> **re-verificacion del 2026-11-17** (correcciones D-04 a D-07, al final del documento). Cada
-> seccion incluye su propio veredicto. F-001 sigue **incompleto**:
-> los slices 4 (Hoy), 5 (contrasenas), 6 (administracion) y la UI del Slice 7 no estan implementados.
+> Este informe acumula las revisiones parciales del feature F-001: **Slice 2 (usuarios y
+> autenticacion)**, **Slice 3 (tareas puntuales)** y su **re-verificacion del 2026-11-17**
+> (correcciones D-04 a D-07), **Slice 4 (Hoy)** y cierre de D-08, **Slice 5 (cambio de contrasena)**
+> y **Slice 6 (administracion de cuentas)**. Cada seccion incluye su propio veredicto. F-001 sigue
+> **incompleto**: falta el cierre en vivo de la administracion (Slice 6 + CA-12, requiere credencial
+> de administrador) con la aceptacion final del usuario. El defecto **D-09** quedo **cerrado** tras
+> la re-verificacion del 2026-12-01 (ultima seccion).
 
 ## Slice 2 — Usuarios y autenticacion (revision del 2026-11-14)
 
@@ -846,3 +848,424 @@ Slice 6 (administracion: CA-12 y CL-20, y el `403 TASK_ACCESS_FORBIDDEN` por API
 2. Slice 7: UI con CA-10 (360 px sin scroll horizontal), el aviso de refresco de CA-16 y el
    formulario de cambio de contrasena; E2E con `playwright`.
 3. Repetir este informe con los criterios que sigan NO VERIFICADO.
+
+## Slice 6 — Administracion de cuentas (backend, sin UI) (revision del 2026-11-30)
+
+### Resumen
+
+Revision del Slice 6 sobre los tests de integracion (Fastify `inject` + repositorios en memoria)
+y un smoke **por API en vivo** contra la API arrancada desde el build y MySQL real. La suite,
+lint, typecheck y build estan en verde. Las rutas que exigen **sesion de administrador** no se
+pudieron ejercitar en vivo porque QA no dispone de la credencial y no leyo `.env`; se cubren por
+los tests de integracion (rutas, guardas, servicio y hashing reales) y quedan marcadas como
+**NO VERIFICADO** en su vertiente en vivo.
+
+> Convencion: `S6-xx` son pasos del smoke HTTP en vivo ejecutado por QA. No se registran
+> credenciales ni la contrasena temporal en este informe.
+
+### Entorno de la revision
+
+- API no estaba en marcha (`/api/health` -> `000`). Se arranco con
+  `npm run start --workspace backend` (carga `.env` internamente; QA no lo leyo). `/api/health` =
+  200. Detenida al terminar.
+- Usuario desechable `qa.slice6.<ts>@test.local`; borrado al final junto con su sesion.
+- **Credencial de administrador**: no disponible sin leer `.env`; no se uso. Ver "Pendientes".
+
+### Resultado por criterio
+
+| Criterio | Resultado | Evidencia |
+| --- | --- | --- |
+| CA-12 / CL-20 el administrador desbloquea una cuenta bloqueada antes de 15 min | PASS (test) / NO VERIFICADO (vivo) | Test `admin.test.ts` "desbloquea una cuenta bloqueada y vuelve a permitir el acceso (CL-20)": `204` vacio, `failedAttempts=0`, `lockedUntil=null`, login posterior 200. En vivo requiere admin (no disponible) |
+| CA-12 / S-31 restablecimiento con temporal de un solo uso | PASS (test) / NO VERIFICADO (vivo) | Test "restablece la contrasena...": `200 { temporaryPassword }`, `length>=6`, distinta de la anterior; en BD el hash es `fake-hash:<temporal>` (hasheada), `mustChangePassword=true`; login con la antigua 401 |
+| S-32 el restablecimiento invalida las sesiones del objetivo | PASS (test) / NO VERIFICADO (vivo) | Test mismo caso: 2 sesiones antes -> 0 despues (`countForUser=0`) |
+| S-30 la temporal obliga a cambiarla antes de tareas | PASS (test) / NO VERIFICADO (vivo) | Test mismo caso: login con temporal `mustChangePassword=true`; `/tasks` -> `403 PASSWORD_CHANGE_REQUIRED`; tras `change-password` 204, `/tasks` 200 |
+| CL-28 / P-20 el restablecimiento no altera el bloqueo | PASS (test) / NO VERIFICADO (vivo) | Test "el restablecimiento no altera el bloqueo...": `lockedUntil` intacto; temporal sobre cuenta bloqueada -> `423 ACCOUNT_LOCKED`; tras desbloquear -> 200 |
+| S-33 / P-21 la cuenta del administrador sigue las mismas reglas de bloqueo | PASS (test) / NO VERIFICADO (vivo) | Test "permite al administrador desbloquear su propia cuenta" y "sin sesion...": desbloqueo propio `204`, contador a 0; reglas de bloqueo de login compartidas en `auth/service.ts` |
+| CL-29 / FE-17 id desconocido -> 404 ACCOUNT_NOT_FOUND sin crear nada | PASS (test) / NO VERIFICADO (vivo) | Test "responde 404 para una cuenta inexistente": `unlock` y `reset-password` -> `404 ACCOUNT_NOT_FOUND`; `users.size` sin cambios |
+| FE-16 sin sesion -> 401 UNAUTHENTICATED | PASS (vivo) | S6-L01 list -> `401 UNAUTHENTICATED`; S6-L02 unlock -> 401; S6-L03 reset -> 401. Test "sin sesion responde 401..." |
+| FE-15 / FE-16 usuario normal -> 403 ADMIN_ACCESS_REQUIRED | PASS (vivo) | S6-L05 list -> `403 ADMIN_ACCESS_REQUIRED`; S6-L06 unlock -> 403; S6-L07 reset -> 403. Test "un usuario normal recibe 403 y no cambia nada" |
+| CA-09 / FE-15 guarda `403 TASK_ACCESS_FORBIDDEN` del administrador en `/tasks` y `/today` | NO VERIFICADO | Sin credencial de administrador no se puede reproducir en vivo. Test "el administrador no accede a tareas ni a Hoy": `/tasks`, `POST /tasks` y `/today` -> `403 TASK_ACCESS_FORBIDDEN` (evidencia automatizada) |
+| Respuestas de administracion no exponen tareas ni campos extra | PASS (vivo parcial + test) | S6-L08 el 403 devuelve solo `{code,message}`; test del listado comprueba claves exactas `id,email,locked,mustChangePassword`; schema `additionalProperties:false` en `routes/admin.ts` |
+| Contrato `/api/admin/*` (status codes y forma Error) | PASS con observacion | `openapi.yaml` declara `200/204/401/403/404` (433-506) y el envoltorio `Error`; `ADMIN_ACCESS_REQUIRED` y `ACCOUNT_NOT_FOUND` **no** aparecen como codigos enumerados (solo ejemplo `TASK_NOT_FOUND` en `NotFound`). No es incompatibilidad de estado |
+| La temporal no aparece en logs | PASS (test) | Test "la contrasena temporal no aparece en los logs": los logs no contienen la temporal, `temporaryPassword` ni el hash. En el smoke en vivo no se genero ninguna temporal (reset bloqueado por 403) |
+
+### Evidencia literal del smoke HTTP en vivo (S6)
+
+```
+S6-L01 GET /api/admin/accounts sin sesion -> {"status":401,"code":"UNAUTHENTICATED"}
+S6-L02 POST .../unlock sin sesion -> {"status":401,"code":"UNAUTHENTICATED"}
+S6-L03 POST .../reset-password sin sesion -> {"status":401,"code":"UNAUTHENTICATED"}
+S6-L04 POST /auth/register usuario desechable -> {"status":201,"isAdmin":false,"tieneCookie":true}
+S6-L05 GET /api/admin/accounts (usuario normal) -> {"status":403,"code":"ADMIN_ACCESS_REQUIRED"}
+S6-L06 POST .../unlock (usuario normal) -> {"status":403,"code":"ADMIN_ACCESS_REQUIRED"}
+S6-L07 POST .../reset-password (usuario normal) -> {"status":403,"code":"ADMIN_ACCESS_REQUIRED"}
+S6-L08 cuerpo del 403 solo {code,message} -> true
+S6-L99 limpieza -> {"usuariosBorrados":1,"sesionesBorradas":1,"totalUsers":1,"totalSessions":0}
+```
+
+### Comandos ejecutados
+
+| Comando | Resultado exacto |
+| --- | --- |
+| `curl -s -m 5 -o /dev/null -w "%{http_code}" http://localhost:3010/api/health` (antes de arrancar) | `000` (sin escucha). Se arranco la API desde el build y se detuvo al terminar |
+| `npm test` | exit 0. Backend `tests 117 / suites 17 / pass 117 / fail 0 / cancelled 0 / skipped 0 / todo 0 / duration_ms 1204.99`; frontend Vitest `Test Files 1 passed`, `Tests 2 passed` |
+| `npm run lint` | exit 0. Backend `eslint .` sin salida; frontend `All files pass linting.` |
+| `npm run typecheck` | exit 0. Backend `tsc -p tsconfig.json --noEmit`; frontend `tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.spec.json --noEmit`, sin salida |
+| `npm run build` | exit 0. Backend `tsc -p tsconfig.build.json`; frontend `Initial total 190.77 kB` (52.20 kB estimados), salida `frontend/dist/habitude-frontend` |
+| Smoke HTTP en vivo (script Node + `fetch`, S6-L01..L99) | Conforme segun tabla; solo banderas de estado, sin datos sensibles |
+| `grep -c "temporaryPassword\|Contrasena temporal" /tmp/habitude-api.log` | `0` |
+| Limpieza | `usuariosBorrados=1`, `sesionesBorradas=1`, `totalUsers=1` (administrador), `totalSessions=0`; scripts temporales eliminados |
+
+### Defectos encontrados (Slice 6)
+
+No se detectan defectos funcionales en el codigo ni en los tests.
+
+Observacion documental (severidad **baja**, no bloqueante): `openapi.yaml` declara `403 Forbidden`
+y `404 NotFound` como respuestas genericas de `/api/admin/*`, pero no enumera los codigos propios
+`ADMIN_ACCESS_REQUIRED` ni `ACCOUNT_NOT_FOUND` (el ejemplo de `NotFound` es `TASK_NOT_FOUND`). El
+comportamiento en vivo y el contrato de estado coinciden; si producto quiere que el contrato
+documente los codigos concretos, es un cambio del arquitecto (QA no edita el contrato).
+
+### Cobertura y riesgos residuales (Slice 6)
+
+Cobertura:
+
+- CA-12, CL-20, CL-28, CL-29, S-30 a S-33, FE-15/16/17 y no-exposicion de tareas: cubiertos por
+  `admin.test.ts` (11 casos) sobre las rutas reales; FE-15/16 verificados ademas por API en vivo.
+- Contrato comparado con el comportamiento; sin incompatibilidad de codigos de estado.
+
+No cubierto / riesgos residuales:
+
+- **Verificacion en vivo de rutas admin autenticadas**: NO VERIFICADO (falta credencial). Incluye
+  CA-12/CL-20/CL-28/CL-29/S-30..S-33 en su vertiente en vivo y la guarda CA-09.
+- **`403 TASK_ACCESS_FORBIDDEN` por API del administrador**: sigue NO VERIFICADO en vivo.
+- **Suite sin base real**: `findById`/`listAll`/`applyTemporaryPassword`/`deleteAllForUser` de
+  Prisma se validan solo por tests en memoria en esta revision (deuda declarada por el programador).
+- **Restablecimiento no transaccional**: `applyTemporaryPassword` y `deleteAllForUser` son dos
+  sentencias; fallo de la segunda dejaria sesiones vivas. Deuda declarada, no reproducida.
+
+### Veredicto (Slice 6)
+
+**Veredicto del Slice 6: NO VERIFICADO (no aceptado todavia).** No por defecto de implementacion:
+el codigo, la suite (117 backend + 2 frontend), lint, typecheck y build estan en verde y los
+criterios tienen evidencia automatizada. Falta la **verificacion en vivo con una sesion de
+administrador** (CA-12/CL-20/CL-28/CL-29/S-30..S-33 y, sobre todo, la guarda `403
+TASK_ACCESS_FORBIDDEN` de CA-09), que no puede hacerse sin credencial y sin leer `.env`.
+
+**Veredicto de F-001: FAIL (incompleto).** Siguen pendientes el cierre en vivo del Slice 6 y todo
+el Slice 7 (UI: CA-10 a 360 px, aviso de refresco de CA-16, formularios de cambio de
+contrasena/administracion, E2E con `playwright`).
+
+### Como pediria el PM la credencial de administrador
+
+El contrato y la BD permiten **un unico administrador** (`admin_slot` UNIQUE), asi que no se puede
+crear uno de prueba desechable. Para cerrar la verificacion, el PM deberia:
+
+1. Pedir al usuario el **email y la contrasena del administrador** por un canal fuera del
+   repositorio (no en el repo, no en un `.env` que QA lea), o indicar que se fije `ADMIN_PASSWORD`
+   y se reinicie el servicio para provisionar/actualizar la credencial; o
+2. Autorizar expresamente que QA use la cuenta administradora para el smoke. Conviene usar cuentas
+   desechables como objetivo y **no** restablecer al administrador (el auto-restablecimiento revoca
+   sus sesiones).
+3. Tras facilitar la credencial, repetir: listar cuentas, desbloquear una cuenta de prueba
+   bloqueada, restablecer su contrasena (temporal de un solo uso, invalidacion de sesiones,
+   bloqueo intacto), `404 ACCOUNT_NOT_FOUND` con id desconocido y `403 TASK_ACCESS_FORBIDDEN` en
+   `/tasks` y `/today` con la sesion administradora.
+
+### Que falta para que F-001 pase a PASS
+
+1. Slice 6: repetir en vivo con sesion de administrador los casos de admin y la guarda CA-09
+   (`403 TASK_ACCESS_FORBIDDEN`).
+2. Slice 7: UI con CA-10 (360 px sin scroll horizontal), aviso de refresco de CA-16, formularios de
+   cambio de contrasena y administracion; E2E con `playwright`.
+3. Repetir este informe con lo que siga NO VERIFICADO.
+
+---
+
+## Slice 7 — Interfaz Angular (E2E en vivo contra API y MySQL) (revision del 2026-12-01)
+
+### Resumen
+
+Revision del Slice 7 **de extremo a extremo contra backend y MySQL reales**, arrancando la API
+desde el build (`node --env-file-if-exists=../.env dist/server.js`, puerto 3010) y el frontend con
+`ng serve` (`http://localhost:4200`, proxy `/api` -> 3010; `GET http://localhost:4200/api/health`
+-> `200 {"status":"ok"}`). Recorrido funcional con **Playwright** en contextos de navegador
+aislados (una cookie por usuario/dispositivo). Usuarios desechables `qa.slice7.*@test.local`,
+borrados al final (base limpia: 1 usuario administrador, 0 tareas, 0 sesiones).
+
+- **PASS** (usuario): CA-01 (registro y login desde navegador; error generico de credenciales),
+  CA-02 (titulo obligatorio con error junto al campo; peso por defecto 3), CA-03 (completar oculta
+  de pendientes y guarda fecha/hora), CA-04 a CA-08 (vencidas primero, sin relleno, maximo 8,
+  aviso "Hay mas tareas para hoy" y accion "Ver todas las pendientes"), CA-09 (aislamiento entre
+  dos usuarios), CA-10 (360 px sin scroll horizontal en login/Hoy/pendientes/formulario y zoom y
+  texto al 200 % en Hoy), CA-11 (bloqueo tras 5 fallos con mensaje sin tiempo), CA-13 (invalidacion
+  de la otra sesion al cambiar contrasena), CA-14 (cambio propio: nueva corta rechazada, cambio
+  valido, la antigua deja de valer, sin sesion 401), FP-13 (temporal obligatoria: redireccion a
+  cambio y sin acceso a tareas), CA-16 (aviso de refresco por version; ultima escritura gana) y
+  accesibilidad basica (etiquetas visibles y asociadas, foco, errores/avisos anunciados y areas
+  tactiles de 44 px).
+- **NO VERIFICADO**: toda la **administracion en vivo** (CA-12 en UI: listado, desbloqueo,
+  restablecimiento y "la temporal se muestra una sola vez"; y el cierre en vivo del **Slice 6**,
+  CA-09 `403 TASK_ACCESS_FORBIDDEN` con sesion de administrador) y el **360 px en `/admin`**.
+  Motivo: no se dispone de la credencial del administrador y no se leyo `.env`. Se descarto como
+  evidencia una pestana `/admin` residual dejada por una sesion anterior de Playwright que tenia
+  `/api` **simulado** con `page.route` (mostraba cuentas `user@example.com`/`otra@example.com`
+  inexistentes en la BD real: la BD solo tenia el administrador + los `qa.slice7.*`). No es
+  evidencia en vivo valida.
+- **FAIL (defecto menor abierto)**: D-09 (navegar/refrescar directamente `/register` redirige a
+  `/login`).
+- Suite, lint, typecheck y build en verde (ver comandos). Sin errores de consola inesperados
+  (solo `401` de `/me` al entrar sin sesion, `404` de la prueba de aislamiento y `423` del bloqueo,
+  todos esperados).
+
+> El **FP-13** se verifico simulando el estado posterior al restablecimiento
+> (`must_change_password = true` fijado **directamente en BD** sobre un usuario desechable, porque
+> no hay credencial de administrador para provocarlo por el endpoint real). La UI y la API se
+> comportaron segun FP-13; la cadena concreta "reset del administrador -> temporal" queda como
+> parte de la verificacion en vivo de administracion (NO VERIFICADO).
+
+### Entorno de la revision
+
+- API arrancada desde el build en `http://localhost:3010`; `GET /api/health` = `200`
+  `{"status":"ok"}`; `GET http://localhost:4200/api/health` = `200` (proxy OK).
+- Frontend `ng serve` en `http://localhost:4200`. Navegador Playwright con un contexto aislado por
+  sesion (usuario A, usuario B, invitado, segundo dispositivo de A).
+- No se leyo ni se imprimio `.env` (el backend lo cargo internamente con
+  `node --env-file-if-exists=../.env`). Usuarios de prueba con contrasenas no reales
+  (`Secreta-123`, `NuevaClave-456`, `B-Nueva-789`); no se registran credenciales reales.
+- Al terminar se detuvieron la API y el `ng serve` que arranco QA; el puerto queda libre.
+
+### Resultado por criterio
+
+> Convencion: `S7-xx` son los pasos/bloques del recorrido E2E ejecutado por QA en esta revision.
+> Fecha del dispositivo: `2026-12-01` (`ayer=2026-11-29`, `futura=2026-12-10`).
+
+| Criterio | Resultado | Evidencia |
+| --- | --- | --- |
+| CA-01 registro desde navegador (libre) | PASS | S7-01: en `/register` (via enlace "Crear una cuenta") alta `qa.slice7.a@test.local` -> `201` y aterriza en `/today` con estado vacio FA-01 ("No tienes tareas para hoy"). Tambien alta de `qa.slice7.b`. El registro publico nunca crea administradores (ver Slices 2-3). |
+| CA-01 login desde navegador | PASS | S7-03: login de A en un segundo contexto -> `200`, aterriza en `/today`; login de B -> `200`. |
+| CA-01 credenciales incorrectas: error generico | PASS | S7-02: login con email valido y contrasena erronea -> se muestra en `role="alert"` "Email o contrasena incorrectos." (no distingue cual falla, sin `fieldErrors`), se queda en `/login`. |
+| CA-01 email ya registrado no permite segunda cuenta | PASS (API/historico + codigo) | La pagina de registro mapea `EMAIL_ALREADY_REGISTERED` al campo email (codigo `register-page.ts`); el `409 EMAIL_ALREADY_REGISTERED` esta verificado por API y tests en los Slices 2-3. No se repitio por UI en esta sesion. |
+| CA-02 crear tarea: titulo obligatorio, peso 3 por defecto, errores junto al campo | PASS | S7-04: el `select` de peso arranca en "3"; envio con titulo vacio -> `role="alert"` "El titulo es obligatorio." junto al campo, `input[aria-invalid=true]`. S7-05: titulo "Pagar seguro" + peso 3 sin fecha -> `201` y navega a `/today` (no aparece en Hoy por no tener fecha). El peso fuera de rango no es introducible por UI (`select` 1..5); los mensajes de rango del servidor quedaron verificados y cerrados en el Slice 3 (D-04). |
+| CA-03 completar: desaparece de pendientes y guarda fecha/hora de cierre | PASS | S7-06: boton "Completar" de "Hoy w5" -> sale de pendientes en DOM y en API (pendientes 13 -> 12); `GET /tasks/{id}` -> `completedAt="2026-12-01T19:35:31.387Z"` (con hora), `version=2`. |
+| CA-04 Hoy: vencidas primero y despues las de hoy (dia del dispositivo) | PASS | S7-07 con 10 candidatas (pesos 5,5,4,4,4,3,3,3,2,1): orden observado `Venc w5 (29-nov) | Venc w4b (27-nov) | Venc w4a (28-nov) | Venc w3 (26-nov)` y despues `Hoy w5 | Hoy w4 | Hoy w3a | Hoy w3b` (todas 01-dic). Las vencidas van antes; el subtitulo muestra "1 de diciembre de 2026" (dia local). |
+| CA-05 Hoy no muestra sin fecha ni futuras | PASS | S7-07: "Futura w5" (10-dic) y "Sin fecha w5" (peso 5) NO aparecen en Hoy; tampoco la tarea completada. "Pagar seguro" (sin fecha) no aparece. |
+| CA-06 Hoy nunca mas de 8 | PASS | S7-07: `app-task-item` = **8** y API devuelve 8 con 10 candidatas. |
+| CA-07 con mas de 8: las 8 de mayor peso + aviso | PASS | S7-07: quedan fuera "Venc w2" (vencida peso 2) y "Hoy w1" (hoy peso 1), que son las de menor peso; aviso `role="status"` "Hay mas tareas para hoy.". |
+| CA-08 accion para ver el resto de pendientes | PASS | S7-07/S7-08: hay 2 enlaces "Ver todas las pendientes"; al pulsar el del aviso abre `/pending` con **13** pendientes, incluidas las excluidas de Hoy (Venc w2, Hoy w1, Futura w5, Sin fecha w5); completada excluida; orden por fecha asc y sin fecha al final (P-16). |
+| CA-09 aislamiento entre dos usuarios | PASS | S7-09: usuario B sobre una tarea de A -> `GET/PATCH/complete/DELETE` -> `404 TASK_NOT_FOUND` con el **mismo** mensaje "La tarea no existe o ya no esta disponible."; pendientes de B = 0 y Hoy de B = 0. Tarea de A intacta. |
+| CA-10 movil 360 px sin scroll horizontal | PASS (login, Hoy, pendientes, formulario) / NO VERIFICADO (`/admin`) | S7-10 a 360 px 800: login `scrollWidth=360=innerWidth`; Hoy `360/360` (8 tareas); pendientes `360/360` (12); formulario `360/360`. Controles principales a 44 px de alto (inputs, selects, botones, enlaces-boton). `/admin` no se pudo medir en vivo (sin credencial). |
+| CA-10 zoom / texto al 200 % en Hoy | PASS | S7-11: en Hoy a 360, con `font-size` raiz al 200 % -> sin desbordamiento horizontal; con viewport de 180 px (equivalente a zoom 200 %) -> `scrollWidth=180=innerWidth`, 8 tareas y acciones presentes. |
+| CA-11 cinco fallos y bloqueo, mensaje sin tiempo | PASS | S7-12 (UI): 5 intentos erroneos seguidos en `/login` -> los 4 primeros "Email o contrasena incorrectos." y el 5.o `role="alert"` "Cuenta bloqueada temporalmente." (sin minutos/horas). Coincide con el Slice 2 (423 `ACCOUNT_LOCKED`). |
+| CA-12 administracion (desbloqueo y restablecimiento) en UI | NO VERIFICADO | Sin credencial de administrador (no se leyo `.env`). El boton/"temporal" no se ejercitaron en vivo. Cubierto solo por tests de integracion (`admin.test.ts`, Slice 6). Ver "Administracion" y "Pendientes". |
+| CA-13 al cambiar contrasena se invalidan las otras sesiones | PASS | S7-13: dos sesiones de A (dispositivo A y B). Cambio desde A -> 204 y A sigue navegando (`/today`); desde B `GET /auth/me` -> `401 UNAUTHENTICATED`. |
+| CA-14 cambio propio: nueva corta rechazada; cambio valido; sin sesion 401 | PASS | S7-14: nueva "abc" -> `role="alert"` "La contrasena debe tener al menos 6 caracteres." junto al campo. S7-15: actual correcta + nueva `NuevaClave-456` -> cambio OK y navega a `/today`; despues login con la antigua `401` y con la nueva `200`. S7-16: `POST /auth/change-password` sin sesion -> `401 UNAUTHENTICATED`. |
+| FP-13 temporal obligatoria (post-restablecimiento) | PASS (simulado en BD) / NO VERIFICADO (cadena por admin) | S7-17: con `must_change_password=true` (fijado en BD, sin credencial de admin), al recargar `/today` la app redirige a `/change-password` con encabezado "Cambia tu contrasena temporal", aviso `role="status"` y **solo** el enlace "Contrasena" (sin Hoy/Pendientes); `GET /tasks` y `GET /today` -> `403 PASSWORD_CHANGE_REQUIRED`; sin campo de contrasena actual. S7-18: al definir la nueva (sin actual) -> `/today`, navegacion restaurada y `/tasks` `200` (ve su tarea). La parte "tras reset del administrador" concreta queda NO VERIFICADO por falta de credencial. |
+| CA-16 aviso de refresco por version; ultima escritura gana; sin bloqueo | PASS | S7-19: una segunda escritura (PATCH remoto) sube `version` 1 -> 2 con `200` y **sin** `409`; al pulsar "Actualizar" en Hoy aparece el banner `role="status"` "Esta tarea cambio en otro dispositivo. Refresca para ver los ultimos cambios." y se muestra el ultimo titulo (gana la ultima escritura). |
+| Administracion: listado, desbloqueo, restablecimiento, temporal mostrada una vez y no persistida; admin sin botones de tareas | NO VERIFICADO | Sin credencial de administrador. Revisado solo por codigo (`admin-page.*`, `app.html`) y tests del Slice 6. La pestana `/admin` disponible era una sesion residual con `/api` simulado y se descarta como evidencia. |
+| Accesibilidad basica (etiquetas, foco, anuncios, 44 px) | PASS | S7-20: en formulario/Hoy/login todas las etiquetas son visibles y estan asociadas (`label[for]` = `id` del control); controles y botones a 44 px de alto; el foco programatico funciona; errores en `role="alert"`, avisos en `role="status"`, enlace "Saltar al contenido"; estado (Vencida/Vence hoy) y peso se muestran con texto, no solo color. |
+
+> Nota de alcance: F-001 **no puede aprobarse** con los criterios de administracion (CA-12 y el
+> cierre en vivo del Slice 6) en **NO VERIFICADO**, y con D-09 abierto.
+
+### Evidencia literal del recorrido E2E (S7)
+
+```
+S7-ENV  GET localhost:3010/api/health -> 200 {"status":"ok"} ; GET localhost:4200/api/health -> 200 (proxy)
+S7-01   register qa.slice7.a (UI, via enlace) -> 201 ; aterriza /today ; estado vacio "No tienes tareas para hoy"
+S7-02   login contrasena erronea -> form-error role=alert "Email o contrasena incorrectos." ; path=/login
+S7-03   login A (2o contexto) 200 ; login B 200 ; path=/today
+S7-04   tasks/new: select peso "3" [selected] ; submit titulo vacio -> alert "El titulo es obligatorio." ; input[invalid]
+S7-05   crear "Pagar seguro" (peso 3, sin fecha) -> 201 ; path=/today
+        (seed) 10 candidatas + Futura w5 (12-10) + Sin fecha w5 + completada venc
+S7-07   /today count=8 ; orden=Venc w5[Vencida,29-nov] , Venc w4b[27], Venc w4a[28], Venc w3[26] , Hoy w5 , Hoy w4 , Hoy w3a , Hoy w3b [Vence hoy,01-dic]
+        notice="Hay mas tareas para hoy." ; enlaces "Ver todas las pendientes"=2 ; excluidas: Venc w2, Hoy w1, Futura w5, Sin fecha w5
+S7-08   click aviso -> /pending count=13 (incluye Venc w2, Hoy w1, Futura w5, Sin fecha w5; sin la completada)
+S7-06   Completar "Hoy w5" -> pendientes 12 ; GET /tasks/{id} completedAt=2026-12-01T19:35:31.387Z version=2
+S7-09   B sobre tarea de A: GET 404/TASK_NOT_FOUND, PATCH 404, complete 404, DELETE 404 ; B.pending=0 ; B.today=0
+S7-10   360px: login 360/360 ; today 360/360(8) ; pending 360/360(12) ; tasks/new 360/360 ; alturas 44px
+S7-11   Hoy zoom/texto 200%: font 200% -> 360/360 ; viewport 180 (zoom 200%) -> 180/180, 8 tareas, acciones presentes
+S7-12   login x5 erroneos -> 401x4 "Email o contrasena incorrectos." ; 5o -> "Cuenta bloqueada temporalmente." (sin tiempo)
+S7-13   2 sesiones A ; cambio desde A -> 204 ; A sigue /today ; B GET /auth/me -> 401 UNAUTHENTICATED
+S7-14   nueva "abc" -> alert "La contrasena debe tener al menos 6 caracteres."
+S7-15   cambio valido -> /today ; login antigua 401 ; login nueva 200
+S7-16   change-password sin sesion -> 401 UNAUTHENTICATED
+S7-17   must_change_password=true (BD): /today -> redirect /change-password ; nav=["Contrasena"] ; sin #current-password ;
+        GET /tasks -> 403 PASSWORD_CHANGE_REQUIRED ; GET /today -> 403
+S7-18   cambio forzado (sin actual) -> /today ; nav=["Hoy","Pendientes","Contrasena"] ; GET /tasks -> 200 ; must=false
+S7-19   PATCH remoto version 1->2 (200, sin 409) ; "Actualizar" -> banner role=status "Esta tarea cambio en otro dispositivo..." ;
+        primer titulo mostrado = "Venc w5 editada remoto" (ultima escritura gana)
+S7-20   etiquetas visibles y asociadas (for=id) ; controles y botones 44px ; foco OK ; errores alert / avisos status
+Consola: sin errores inesperados (solo 401 de /me, 404 de la prueba de aislamiento y 423 del bloqueo)
+Limpieza: eliminados 3 usuarios qa.slice7.* ; totalUsers=1 (administrador) ; tasks=0 ; sessions=0
+Logs backend: ocurrencias de "temporaryPassword"/"Contrasena temporal" = 0
+```
+
+### Comandos ejecutados
+
+| Comando | Resultado exacto |
+| --- | --- |
+| `npm test` | exit 0. Backend `tests 117 / suites 17 / pass 117 / fail 0 / cancelled 0 / skipped 0 / todo 0`; frontend Vitest `Test Files 10 passed`, `Tests 45 passed` |
+| `npm run lint` | exit 0. Backend `eslint .` sin salida; frontend `Linting "habitude-frontend"... All files pass linting.` |
+| `npm run typecheck` | exit 0. Backend `tsc -p tsconfig.json --noEmit`; frontend `tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.spec.json --noEmit`, sin salida |
+| `npm run build` | exit 0. Backend `tsc -p tsconfig.build.json`; frontend `Initial total 357.54 kB` (93.21 kB estimados), salida `frontend/dist/habitude-frontend` |
+| API `node --env-file-if-exists=../.env dist/server.js` (QA) + frontend `ng serve` (4200, proxy 3010) | `/api/health` 200 en ambos; detenidos al terminar |
+| Recorrido E2E con Playwright (bloques S7-01..S7-20) | Conforme segun tabla, salvo D-09 y los casos de administracion (NO VERIFICADO) |
+| Limpieza BD + scripts temporales | `deleted:3`, `totalUsers:1` (admin), `tasks:0`, `sessions:0`; scripts `_qa_*.ts` eliminados |
+
+### Defectos encontrados (Slice 7)
+
+| ID | Severidad | Descripcion | Pasos de reproduccion |
+| --- | --- | --- | --- |
+| D-09 | Baja-media (funcional/UX) | Navegar directamente a `/register` o **refrescar** estando en el formulario de registro **redirige a `/login`**. El interceptor de errores trata el `401` de `GET /auth/me` (que dispara la guarda de invitado al cargar la app) como "sesion expirada" y navega a `/login`, aunque el registro se alcance luego por el enlace interno ("Crear una cuenta") sin problema. Afecta a enlaces directos/marcadores y a recargar durante el alta. No incumple CA-01 en el flujo normal (registro via enlace funciona), pero es una redireccion no deseada. | 1) Sin sesion, abrir `http://localhost:4200/register` en una pestana nueva (o recargar en `/register`). 2) Observado: la app acaba en `/login`. 3) Esperado: mostrar el formulario de registro. 4) Contrastado: desde `/login`, el enlace "Crear una cuenta" si abre `/register` y el alta funciona (`201`). |
+
+No se detectaron otros defectos funcionales en el flujo de usuario. El unico otro resultado no
+conforme es la **ausencia de credencial de administrador**, que deja NO VERIFICADO el bloque de
+administracion (ver "Pendientes"), no un defecto de codigo.
+
+### Cobertura y riesgos residuales (Slice 7)
+
+Cobertura:
+
+- Flujo de usuario completo en navegador contra API y MySQL reales: registro, login (exito y error
+  generico), crear/validar/completar tareas, Hoy (regla de 8, orden, exclusiones, aviso, "ver
+  todas"), aislamiento entre usuarios, responsive 360 px y zoom/texto 200 %, bloqueo por intentos,
+  cambio de contrasena con invalidacion de la otra sesion, obligatoriedad de la temporal (FP-13)
+  y aviso de refresco por version (CA-16).
+- Accesibilidad basica (etiquetas asociadas, foco, anuncios `alert`/`status`, 44 px).
+
+No cubierto / riesgos residuales:
+
+- **Administracion en vivo (CA-12 y Slice 6)**: NO VERIFICADO por falta de credencial de
+  administrador (no se leyo `.env`). Incluye listado, desbloqueo, restablecimiento con temporal
+  mostrada una sola vez/no persistida, `404 ACCOUNT_NOT_FOUND` y `403 TASK_ACCESS_FORBIDDEN` con
+  sesion de administrador; y el 360 px de `/admin`.
+- **FP-13 por la cadena real de reset**: verificado simulando `must_change_password` en BD, no por
+  el endpoint de restablecimiento (necesita admin).
+- **D-09**: redireccion de `/register` por enlace directo/refresco; pendiente de correccion por el
+  programador (no se corrige en QA).
+- **Suite sin base real**: la logica sigue cubierta por repositorios en memoria; el E2E de este
+  Slice 7 si ejercio MySQL real a traves de la API para los criterios de usuario.
+
+### Veredicto (Slice 7)
+
+**Veredicto del Slice 7: FAIL (incompleto/no aceptable plenamente).** Todos los criterios de
+usuario verificados en vivo (CA-01 a CA-11, CA-13, CA-14, CA-16 y FP-13 en su parte de UI/API) son
+**PASS**, con accesibilidad basica conforme. Motivos del FAIL: (1) la **administracion** (CA-12 y
+la parte de administracion de CA-10) queda **NO VERIFICADA en vivo** por falta de credencial, y con
+ella el cierre del Slice 6; (2) hay un defecto menor abierto (**D-09**).
+
+**Aceptabilidad para el PM:** la **interfaz de usuario** es aceptable (funciona contra backend y
+MySQL reales con un unico defecto menor D-09), pero el Slice 7 **no** es aceptable en su totalidad
+ni el Slice 6 puede cerrarse hasta verificar la administracion en vivo.
+
+**Veredicto de F-001: FAIL (incompleto).** Siguen sin evidencia en vivo la administracion (CA-12 y
+Slice 6) y el 360 px de `/admin`, y queda abierto D-09.
+
+### Que falta para que el Slice 7 y F-001 pasen a PASS
+
+1. **Credencial de administrador** por un canal fuera del repositorio (o autorizacion expresa) para
+   verificar en vivo: listado, desbloqueo, restablecimiento (temporal mostrada una sola vez, no en
+   `localStorage`/`sessionStorage` ni logs), `404 ACCOUNT_NOT_FOUND`, `403 TASK_ACCESS_FORBIDDEN`
+   en `/tasks` y `/today`, y el 360 px de `/admin`; con esto se cierra tambien el **Slice 6**.
+2. **Corregir D-09** (no redirigir a `/login` el `401` de la comprobacion de sesion de la guarda de
+   invitado en `/register`).
+3. Repasar el informe con lo que quede NO VERIFICADO tras esos pasos.
+
+---
+
+## Slice 7 — Cierre de D-09 (carga directa de `/register` sin sesion) (revision del 2026-12-01)
+
+### Resumen
+
+Re-verificacion **solo del defecto D-09** dejado abierto en la revision del Slice 7. Se ejecuto la
+suite, lint, typecheck y build, y se reprodujo el caso en navegador con **Playwright contra el
+backend real y MySQL real** (no simulado): API arrancada desde el build (`node
+--env-file-if-exists=../.env dist/server.js`, puerto 3010) y frontend con `ng serve`
+(`http://localhost:4200`, proxy `/api` -> 3010; `GET http://localhost:4200/api/health` = `200`).
+
+- **D-09 -> CERRADO.** Sin sesion, abrir `/register` directamente se queda en `/register` con el
+  formulario visible; **recargar** (`page.reload`) en `/register` tambien se queda en `/register` y
+  el alta sigue funcionando por el enlace interno. `/today` sin sesion sigue redirigiendo a
+  `/login`. La causa se corrigio en `frontend/src/app/core/auth.interceptor.ts`: el `401` solo se
+  trata como "sesion expirada" cuando `SessionState.user() !== null`; sin usuario el `401` de
+  `GET /auth/me` no navega y decide la guarda (`guestGuard` deja pasar las rutas publicas).
+- **Sin regresiones**: la suite, lint, typecheck y build estan en verde; la base queda limpia (1
+  usuario administrador, 0 tareas, 0 sesiones). No se crearon datos de prueba (el recorrido solo
+  usa sesion anonima).
+
+### Entorno de la re-verificacion
+
+- API arrancada desde el build en `http://localhost:3010`; `GET /api/health` = `200`
+  `{"status":"ok"}`; `GET http://localhost:4200/api/health` = `200` (proxy OK).
+- Frontend `ng serve` en `http://localhost:4200`.
+- No se leyo ni se imprimio `.env` (el backend lo cargo internamente). El recorrido Playwright uso
+  un contexto de navegador sin sesion (solo se observo el `401` esperado de `/api/auth/me`).
+- Al terminar se detuvieron el `ng serve` y la API arrancados; los puertos 4200 y 3010 quedan
+  libres. No se crearon usuarios, tareas ni sesiones.
+
+### Resultado por caso (D-09)
+
+> Convencion: `D09-xx` son los pasos del recorrido Playwright de esta re-verificacion.
+
+| Caso | Resultado | Evidencia |
+| --- | --- | --- |
+| Sin sesion, abrir `http://localhost:4200/register` directamente | PASS | D09-01: URL final `http://localhost:4200/register`; snapshot con `heading "Crear cuenta"`, campos Email/Contrasena y boton "Crear cuenta". |
+| Sin sesion, **recargar** estando en `/register` | PASS | D09-02: `page.reload()` -> URL `http://localhost:4200/register`, `heading "Crear cuenta"` (no redirige a `/login`). |
+| Sin sesion, abrir `http://localhost:4200/today` (ruta protegida) | PASS | D09-03: URL final `http://localhost:4200/login` (guarda `taskGuard` redirige). |
+| Enlace interno "Crear una cuenta" desde `/login` -> `/register` | PASS | D09-04: click en `/login` -> URL `http://localhost:4200/register` (flujo normal intacto). |
+| Sin sesion, abrir `http://localhost:4200/login` directamente | PASS | D09-05: URL `http://localhost:4200/login`, formulario de acceso visible (sin bucle). |
+| Consola del navegador | PASS (esperado) | D09-06: unica entrada de error es `Failed to load resource: 401 (Unauthorized) @ /api/auth/me` (sondeo de sesion sin sesion); no hay redirecciones ni errores inesperados. Redes: `GET /api/auth/me -> 401` una vez por carga/recarga. |
+
+### Evidencia literal del recorrido Playwright (D09)
+
+```
+D09-ENV  GET localhost:3010/api/health -> 200 {"status":"ok"} ; GET localhost:4200/api/health -> 200 (proxy)
+D09-01  goto /register (sin sesion) -> URL final /register ; heading "Crear cuenta" ; form visible
+         consola: [ERROR] 401 @ /api/auth/me (spawn de sesion sin sesion, esperado)
+D09-02  page.reload() en /register -> URL /register ; heading "Crear cuenta"
+D09-03  goto /today (sin sesion)  -> URL final /login
+D09-04  /login click "Crear una cuenta" -> URL /register
+D09-05  goto /login (sin sesion)  -> URL /login ; form de acceso visible
+D09-06  consola: solo "401 @ /api/auth/me" por carga; sin otras entradas de error
+```
+
+### Comandos ejecutados
+
+| Comando | Resultado exacto |
+| --- | --- |
+| `npm run build --workspace backend` | exit 0. `tsc -p tsconfig.build.json` sin salida (dist actualizado para servir la API) |
+| `npm run start --workspace backend` (QA) | API en 3010; `/api/health` 200; detenida al terminar |
+| `ng serve` (QA, MCP angular-cli) | Servidor en `http://localhost:4200`; build `Initial total 132.90 kB`; detenido al terminar |
+| Playwright contra `http://localhost:4200` (bloques D09-01..D09-06) | Conforme: D-09 cerrado (ver tabla) |
+| `npm test` | exit 0. Backend `tests 117 / suites 17 / pass 117 / fail 0 / cancelled 0 / skipped 0 / todo 0`; frontend Vitest `Test Files 11 passed`, `Tests 48 passed` (incluye `guards.spec.ts`: `/register` directo se queda, `/today` va a `/login`) |
+| `npm run lint` | exit 0. Backend `eslint .` sin salida; frontend `All files linting: All files pass linting.` |
+| `npm run typecheck` | exit 0. Backend `tsc -p tsconfig.json --noEmit`; frontend `tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.spec.json --noEmit`, sin salida |
+| `npm run build` | exit 0. Backend `tsc -p tsconfig.build.json`; frontend `Initial total 357.56 kB` (93.12 kB estimados), salida `frontend/dist/habitude-frontend` |
+| Consulta a BD (script temporal `_qa_d09_counts.ts`, eliminado) | `{"users":1,"admins":1,"sessions":0,"tasks":0,"qa":0}` (base limpia; solo el administrador) |
+
+### Defectos
+
+No se detectan defectos nuevos. **D-09 queda CERRADO.** El comportamiento en navegador coincide
+con los tests automatizados (`guards.spec.ts`, `auth.interceptor.spec.ts`) y no hay regresiones.
+
+### Veredicto (cierre D-09)
+
+- **D-09: CERRADO (PASS).** `/register` por enlace directo y tras recarga se mantiene en
+  `/register`; `/today` sin sesion redirige a `/login`.
+- **Impacto en el Slice 7:** desaparece el unico defecto funcional abierto del Slice 7 en su parte
+  de usuario. El Slice 7 **sigue sin aceptarse plenamente** porque la **administracion en vivo**
+  (CA-12, cierre en vivo del Slice 6, `403 TASK_ACCESS_FORBIDDEN` con sesion de administrador y
+  360 px de `/admin`) permanece **NO VERIFICADO** por falta de credencial de administrador.
+- **Veredicto de F-001: FAIL (incompleto).** Con D-09 cerrado, el unico bloqueo restante es la
+  verificacion en vivo de la administracion (necesita credencial de administrador por un canal
+  fuera del repositorio) y, despues, la aceptacion final del usuario.
+
+### Que falta para que el Slice 7 y F-001 pasen a PASS
+
+1. **Credencial de administrador** por un canal fuera del repositorio (o autorizacion expresa) para
+   verificar en vivo: listado, desbloqueo, restablecimiento (temporal mostrada una sola vez, no
+   persistida en `localStorage`/`sessionStorage` ni logs), `404 ACCOUNT_NOT_FOUND`,
+   `403 TASK_ACCESS_FORBIDDEN` en `/tasks` y `/today`, y el 360 px de `/admin`; con esto se cierra
+   tambien el **Slice 6**.
+2. Repasar el informe con lo que quede NO VERIFICADO y pedir la aceptacion final del usuario.

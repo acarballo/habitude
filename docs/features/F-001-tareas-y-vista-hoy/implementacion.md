@@ -2,7 +2,7 @@
 feature_id: F-001
 owner: programador
 estado: implementado
-actualizado: 2026-11-30
+actualizado: 2026-12-01
 ---
 
 # Implementacion: Tareas puntuales y vista Hoy
@@ -371,6 +371,202 @@ No se leyo ni se escribio `.env`; no se ejecuto migracion (el Slice 5 no cambia 
 - **Cambio y revocacion no son una transaccion**: `updatePassword` y `deleteAllForUserExcept` son dos sentencias; si la segunda fallara tras la primera, la contrasena ya seria la nueva pero otras sesiones seguirian vivas hasta su siguiente uso. A la escala actual y con la probabilidad de fallo de una escritura local se acepta; cerrarlo requeriria `$transaction` en el repositorio Prisma.
 - **Sin rate-limit por IP**: el bloqueo por cuenta cubre la fuerza bruta; `@fastify/helmet` y rate-limit son del Slice 7.
 
+## Slice 6 — Administracion de cuentas (backend, sin UI)
+
+Estado: **implementado y verificado** (lint, typecheck, 117 tests de backend + 2 de frontend y build en verde; rutas Prisma del slice comprobadas con un smoke contra la base local). Sin interfaz de usuario.
+
+Alcance cubierto:
+
+- Endpoints conforme a `docs/api/openapi.yaml`:
+  - `GET /api/admin/accounts` (`listAccounts` / `AccountSummary[]`) → `200`, `401`, `403`.
+  - `POST /api/admin/accounts/{id}/unlock` (`unlockAccount`) → `204`, `401`, `403`, `404`.
+  - `POST /api/admin/accounts/{id}/reset-password` (`resetPassword` / `ResetPasswordResponse`) → `200`, `401`, `403`, `404`.
+- Guarda de administracion: sin sesion `401 UNAUTHENTICATED`; usuario normal `403 ADMIN_ACCESS_REQUIRED`; solo `is_admin` entra (P-08, FE-16).
+- Listado de cuentas con `id`, `email`, `locked` y `mustChangePassword`; `locked` se calcula con el reloj segun `locked_until > ahora`. No incluye tareas ni contadores (FE-15).
+- Desbloqueo: `failed_attempts = 0` y `locked_until = null` en la cuenta indicada, incluida la del propio administrador (P-10, CL-20).
+- Restablecimiento: genera una temporal (96 bits base64url, >= 6 caracteres), la guarda **hasheada con argon2id**, marca `must_change_password = true` e invalida **todas** las sesiones de la cuenta objetivo (S-30 a S-32).
+- La temporal se devuelve **una sola vez** en el cuerpo de la respuesta (`temporaryPassword`); no se registra en logs ni se guarda en claro.
+- El restablecimiento **no altera el bloqueo** (contrato `resetPassword`, P-20, CL-28): una cuenta bloqueada sigue bloqueada hasta desbloquearla o expirar.
+- Cuenta inexistente: `404 ACCOUNT_NOT_FOUND` sin revelar mas de lo necesario y sin crear nada (FE-17, CL-29).
+
+Fuera de alcance en este slice (no implementado): UI de administracion, helmet/rate-limit, PWA, E2E y pulido (Slice 7).
+
+### Archivos y modulos principales
+
+```
+backend/
+  src/
+    admin/service.ts              DefaultAdminService (listar, desbloquear, restablecer)
+    routes/admin.ts               rutas /api/admin/* (schemas y guardas)
+    auth/guard.ts                 + requireAdministrator (401 sin sesion, 403 no admin)
+    auth/ports.ts                 + findById/listAll/applyTemporaryPassword y deleteAllForUser
+    auth/prisma-repositories.ts   implementacion Prisma de los metodos nuevos
+    http/errors.ts                + ADMIN_ACCESS_REQUIRED (403) y ACCOUNT_NOT_FOUND (404)
+    app.ts                        + opcion `admin` y registro de adminRoutes
+    server.ts                     + DefaultAdminService cableado con users y sessions
+  test/
+    admin.test.ts                 11 tests de listado, guardas, desbloqueo, restablecimiento,
+                                  invalacion de sesiones, bloqueo intacto, 404 y logs
+    support/in-memory.ts          + findById/listAll/applyTemporaryPassword y deleteAllForUser
+    support/in-memory-tasks.ts    + servicio de administracion en el fixture y logger opcional
+```
+
+### Decisiones tecnicas (dentro del diseno aprobado)
+
+1. **Reutilizacion de puertos**: no se crea repositorio nuevo; el servicio de administracion usa `UserRepository` y `SessionRepository` (patron de los slices previos). Se anaden metodos concretos (`findById`, `listAll`, `applyTemporaryPassword`, `deleteAllForUser`) en vez de exponer Prisma al servicio.
+2. **Restablecimiento sin tocar el bloqueo**: el contrato dice "No altera el estado de bloqueo"; `applyTemporaryPassword` solo escribe `password_hash` y `must_change_password = true`. El desbloqueo existe como operacion separada (P-20, S-32, CL-28).
+3. **Restablecimiento sin prohibicion de auto-restablecimiento**: el contrato no prohibe que el administrador restablezca su propia cuenta; al invalidar todas las sesiones, la peticion actual responde igual y la sesion del administrador queda revocada para usos posteriores (comportamiento coherente con S-32).
+4. **Temporal hasheada antes de escribir**: se genera y hashea primero; si el hash fallara, la cuenta no cambia. Despues se aplica la temporal y se borran las sesiones.
+5. **La temporal se devuelve en la respuesta**: `ResetPasswordResponse` la declara; no se imprime por consola ni se registra. El logger de Fastify no serializa cuerpos de peticion/respuesta, y la redaccion existente cubre cookies/authorization.
+6. **`id` de cuenta como texto en la ruta (sin `format: uuid`)**: cualquier identificador desconocido responde `404 ACCOUNT_NOT_FOUND` (FE-17) en lugar de un `400` que el contrato de administracion no declara.
+7. **`locked` calculado en lectura**: el listado no limpia `locked_until` caducado (no muta); solo informa `false` cuando el bloqueo ya expiro, con el reloj inyectable.
+8. **Codigos de error nuevos**: `ADMIN_ACCESS_REQUIRED` (403) y `ACCOUNT_NOT_FOUND` (404). El contrato declara el envoltorio `Error` sin enumerar codigos para estos casos, por lo que no se modifica `openapi.yaml`.
+
+### Verificacion ejecutada (Slice 6)
+
+Comandos desde la raiz salvo donde se indica.
+
+| Comando | Resultado exacto |
+| --- | --- |
+| `node --env-file-if-exists=../.env --import tsx scripts/_smoke-admin.ts` (temporal, backend) | exit 0. `listAll>=2=true findById=true temporal.must=true temporal.hash=true bloqueo.preservado=true sesiones.borradas=true unlock.limpio=true other.preexistia=true` (usuarios desechables borrados al final; solo banderas, sin datos sensibles; script eliminado) |
+| `npm run lint` | exit 0. Backend `eslint .` sin salida. Frontend `All files pass linting.` |
+| `npm run typecheck` | exit 0. Backend `tsc -p tsconfig.json --noEmit` y frontend `tsc ... --noEmit` sin salida |
+| `npm test` | exit 0. Backend `tests 117 / suites 17 / pass 117 / fail 0 / cancelled 0 / duration_ms 1155.73`. Frontend Vitest `Test Files 1 passed`, `Tests 2 passed` |
+| `npm run build` | exit 0. Backend `tsc -p tsconfig.build.json`. Frontend `Initial total 190.77 kB` (52.20 kB estimados), salida `frontend/dist/habitude-frontend` |
+
+No hay migracion nueva: el Slice 6 solo usa columnas existentes (`users.password_hash`, `users.must_change_password`, `users.failed_attempts`, `users.locked_until`, `sessions.user_id`). No se leyo ni se escribio `.env`; el smoke lo cargo con `node --env-file-if-exists` y no imprimio correos, contrasenas ni hashes.
+
+### Limitaciones y deuda tecnica (Slice 6)
+
+- **Sin UI**: la pantalla de administracion (listado, desbloqueo, mostrar la temporal una vez) es del Slice 7; el slice queda cubierto por tests de integracion (`inject` + repositorios en memoria).
+- **Suite sin base real**: `findById`/`listAll`/`applyTemporaryPassword`/`deleteAllForUser` de Prisma se verificaron con el smoke manual, no de forma automatizada (como en slices previos; requiere una base de datos de test).
+- **Restablecimiento no transaccional**: `applyTemporaryPassword` y `deleteAllForUser` son dos sentencias; si la segunda fallara tras la primera, la temporal quedaria aplicada pero otras sesiones seguirian vivas hasta su siguiente uso. A esta escala se acepta; cerrarlo requeriria `$transaction`.
+- **Auto-restablecimiento del administrador**: permitido porque el contrato no lo prohibe; deja al administrador sin sesiones, de modo que debera volver a entrar con la temporal. Si producto quisiera prohibirlo, seria un cambio de contrato del arquitecto.
+- **`must_change_password` del administrador**: los endpoints `/admin/*` no lo bloquean (el contrato solo exige `is_admin`); el administrador no accede a tareas en ningun caso.
+
+## Slice 7 — Interfaz Angular responsive y consumo de la API (2026-12-01)
+
+Estado: **implementado y verificado en cliente** (lint, typecheck, 117 tests de backend, 45 tests de frontend y build en verde; flujo de UI comprobado con Playwright sobre el dev server con `/api` simulado a 360 px). El backend no se ha modificado.
+
+Alcance cubierto:
+
+- Pantallas Angular 22 standalone y zoneless que consumen la API existente sin cambiar el contrato:
+  - `/login` y `/register` (registro libre, mensajes de error del contrato).
+  - `/change-password`, con el modo obligatorio de contrasena temporal (`mustChangePassword`).
+  - `/today` (Hoy): lo que devuelve `GET /api/today`, estado vacio FA-01, aviso "Hay mas tareas para hoy" y accion "Ver todas las pendientes".
+  - `/pending`: todas las pendientes con orden P-16 por defecto, orden por peso y paginacion por cursor ("Ver mas pendientes").
+  - `/tasks/new` y `/tasks/:id/edit`: crear, editar y borrar con confirmacion.
+  - `/admin`: listado de cuentas, desbloqueo y restablecimiento con la temporal mostrada una sola vez.
+- El cliente calcula el dia local del dispositivo y lo envia como `date` a `/api/today` (S-17); deriva "Vencida" / "Vence hoy" comparando `dueDate` con ese dia (CA-04).
+- Redirecciones transversales: `401` (salvo `INVALID_CREDENTIALS`) vuelve a `/login`; `403 PASSWORD_CHANGE_REQUIRED` obliga a `/change-password`; `403 TASK_ACCESS_FORBIDDEN` lleva al administrador a `/admin`; `404 TASK_NOT_FOUND` activa el aviso de refresco.
+- Aviso de refresco por version (ADR-0004): se compara la `version` recibida con la conocida en `GET` y, en escrituras, el `version` devuelto con `base + 1`. Ultima escritura gana: nunca se bloquea una accion.
+- La temporal del administrador vive solo en un signal del componente; no se escribe en `localStorage` ni `sessionStorage`.
+- Accesibilidad: etiquetas visibles, controles de 44x44, errores con `role="alert"`, avisos con `role="status"`, enlace "Saltar al contenido", estado y peso indicados con texto (no solo color).
+- Manifest PWA basico e icono SVG (ADR-0005). **Sin service worker** y sin instalabilidad.
+
+Fuera de alcance de este brief (no implementado): helmet/rate-limit, servido de estaticos y catch-all SPA en Fastify, E2E contra API y base de datos reales.
+
+### Archivos y modulos principales (frontend)
+
+```
+frontend/src/app/
+  app.config.ts                 HttpClient + interceptor de errores, router
+  app.routes.ts                 rutas y guardas por rol / temporal
+  app.ts|html|css|spec.ts       shell: navegacion por rol, aviso de refresco, logout
+  core/guards.ts                guardas por sesion, rol y temporal
+  core/
+    models.ts                   tipos del contrato OpenAPI
+    date.ts                     localDay, dueStatus, formatCalendarDate
+    session-state.ts            signals de sesion + landingRoute
+    session.ts                  login/registro/logout/cambio de contrasena + /me
+    auth.interceptor.ts         401/403/404 -> redireccion o aviso de refresco
+    refresh.ts                  RefreshNotice: versiones y avisos
+    api/api-error.ts            envoltorio de error -> mensaje y fieldErrors
+    api/auth-api.ts             /api/auth/*
+    api/tasks-api.ts            /api/tasks/* y /api/today
+    api/admin-api.ts            /api/admin/*
+  shared/task-item.ts           tarjeta de tarea comun (Hoy y pendientes)
+  features/auth/                login, registro y cambio de contrasena
+  features/today/               Hoy
+  features/tasks/               pendientes y formulario de tarea
+  features/admin/               administracion de cuentas
+frontend/public/
+  manifest.webmanifest          manifest PWA basico (sin SW)
+  icon.svg                      icono del manifest
+```
+
+Tests anadidos (Vitest + `TestBed` de Angular):
+
+- `core/date.spec.ts`: dia local (no UTC), estados vencida/hoy/futura/sin fecha y formato.
+- `core/api/api-error.spec.ts`: mapeo de errores de red, cuerpo del contrato, respaldo y `fieldErrors`.
+- `core/refresh.spec.ts`: primera observacion sin aviso, cambio de version, salto por escritura ajena, tarea desaparecida y reset.
+- `core/auth.interceptor.spec.ts`: 401 -> login (y no en `INVALID_CREDENTIALS`), `PASSWORD_CHANGE_REQUIRED`, `TASK_ACCESS_FORBIDDEN` y 404 -> aviso.
+- `features/auth/login-page.spec.ts`: mensaje generico, aterrizaje por rol y por temporal.
+- `features/auth/change-password-page.spec.ts`: modo forzado sin contrasena actual y error `CURRENT_PASSWORD_INCORRECT`.
+- `features/today/today-page.spec.ts`: `date` local, estado vacio, aviso de "hay mas" y aviso por cambio de version.
+- `features/tasks/pending-page.spec.ts`: orden por defecto y paginacion con cursor ("ver mas").
+- `features/admin/admin-page.spec.ts`: listado sin tareas, temporal mostrada una vez sin almacenamiento y desbloqueo.
+- `app.spec.ts`: navegacion por rol (el administrador no ve enlaces de tareas).
+
+### Decisiones tecnicas (dentro del diseno aprobado)
+
+1. **Signal Forms de Angular 22** para los formularios nuevos, con `submit()` y reglas `required`/`email`/`minLength`/`maxLength`; el estado de UI usa signals y `computed`. Se sigue la guia de buenas practicas del MCP `angular-cli` (standalone, sin `OnPush` explicito, sin `CommonModule`).
+2. **`SessionState` separado de `SessionService`**: el interceptor funcional inyecta solo el estado (sin `HttpClient`), evitando un ciclo de DI con `AuthApi` -> `HttpClient` -> interceptor.
+3. **Interceptor unico para los errores transversales**: `INVALID_CREDENTIALS` se excluye de la redireccion porque es un error del formulario de acceso, no una sesion expirada.
+4. **Aviso de refresco sin 409**: el contrato no define `409` ni `expectedVersion`; la ultima escritura gana y el cliente detecta el salto de `version`. El aviso es global (banner con `role="status"`) y no fuerza recarga automatica (ADR-0004: sin push).
+5. **La regla de 8 tareas no se duplica en cliente**: Hoy pinta lo que devuelve `/today`; el cliente solo calcula el dia local y el estado visual de vencimiento.
+6. **Errores junto al campo**: `fieldErrors` del contrato se indexan por `field` y se muestran con `aria-describedby`/`role="alert"`; los codigos sin campo (`INVALID_CREDENTIALS`, `ACCOUNT_LOCKED`, red) se muestran en un bloque `role="alert"` del formulario.
+7. **Temporal de administracion**: solo en un signal del componente, con instruccion de comunicarla fuera de la app y boton para ocultarla. No hay persistencia ni logging en cliente.
+8. **Peso como `select` de texto**: se modela `weight` como string ('1'..'5') para evitar conversiones nativas de `<input type="number">` y se convierte a numero entero al enviar.
+9. **Borrado con confirmacion** mediante `window.confirm` (S-12). No se introduce un modal propio ni una libreria de UI nueva.
+10. **Manifest sin service worker** (ADR-0005): mejora progresiva inofensiva; la instalabilidad sigue diferida.
+11. **Herramientas**: se consulto `get_best_practices`/`list_projects` del MCP `angular-cli`; el MCP no expone generacion de componentes, por lo que las pantallas se crearon a mano siguiendo las convenciones del workspace (standalone, `inject`, signals, control flow nativo). No se anadio ninguna dependencia de UI.
+
+### Verificacion ejecutada (Slice 7)
+
+Comandos desde la raiz salvo donde se indica.
+
+| Comando | Resultado exacto |
+| --- | --- |
+| `npm run lint` | exit 0. Backend `eslint .` sin salida. Frontend `Linting "habitude-frontend"... All files pass linting.` |
+| `npm run typecheck` | exit 0. Backend `tsc -p tsconfig.json --noEmit` y frontend `tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.spec.json --noEmit` sin salida |
+| `npm test` | exit 0. Backend `tests 117 / suites 17 / pass 117 / fail 0 / cancelled 0 / skipped 0 / todo 0 / duration_ms 2032.9214`. Frontend Vitest `Test Files 10 passed`, `Tests 45 passed` (duration 2.22 s) |
+| `npm run build` | exit 0. Backend `tsc -p tsconfig.build.json`. Frontend `Initial total 357.54 kB` (93.21 kB estimados), salida `frontend/dist/habitude-frontend` |
+| Playwright MCP + `ng serve` (dev server del workspace, `http://localhost:4200`, `/api` interceptado con `page.route`) | Login/registro renderizan a 360 px (`scrollWidth=360`, `innerWidth=360`); Hoy muestra 8 tareas, `Vencida`/`Vence hoy` y el aviso "Hay mas tareas para hoy"; "Ver todas las pendientes" abre `/pending` con 3 tareas; `Nueva tarea` crea y vuelve a `/today`; el administrador solo ve `Cuentas`/`Contrasena`/`Cerrar sesion`, sin botones de tareas; el restablecimiento muestra la temporal con la instruccion de comunicarla fuera de la app y `localStorage`/`sessionStorage` quedan a 0; al ocultarla desaparece del DOM (comprobado con snapshot). Sin errores ni avisos de consola |
+
+No se leyo ni se imprimio `.env`. El comando de tests del backend lo carga con `--env-file-if-exists=../.env` como parte de su script, pero el agente no abrio el archivo ni mostro su contenido. No se aprovisiono el administrador ni se arranco la API real para no volcar una temporal en la conversacion.
+
+### Limitaciones y deuda tecnica (Slice 7)
+
+- **E2E contra API/DB real pendiente de QA**: Playwright se ejecuto con `/api` interceptado por `page.route`, sin backend ni base de datos, para no depender de `.env` ni provisionar el administrador. Queda para QA el recorrido completo con Fastify + MariaDB (CA-01 a CA-16).
+- **Servido de la SPA por Fastify**: `@fastify/static` y el catch-all para el router de Angular siguen pendientes (no formaban parte de este brief). Hoy el frontend se sirve con `ng serve` y proxy a `/api`.
+- **helmet/rate-limit**: siguen pendientes (backend); no se toco el backend en este slice.
+- **Sin service worker**: el manifest existe, pero no hay modo offline ni instalabilidad (ADR-0005, decision de arquitectura).
+- **Sin push ni polling**: el aviso de refresco aparece en la siguiente interaccion o al pulsar "Actualizar"; no se recarga la vista automaticamente (ADR-0004).
+- **Recarga manual de Hoy**: FA-02 se cubre al volver a entrar en la vista o con "Actualizar"; no hay temporizador de cambio de dia con la app abierta.
+- **Longitud de titulo en cliente**: `maxLength` de Signal Forms cuenta unidades UTF-16; el servidor cuenta puntos de codigo Unicode. Un titulo raro en el limite podria pasar el cliente y ser rechazado por el servidor con `fieldErrors`, que se muestra junto al campo.
+- **Zoom/texto al 200 %**: no se midio con Playwright; el layout usa `flex-wrap`, unidades relativas y anchos maximos, pero CA-10 al 200 % queda para la verificacion de QA.
+- **Carga anticipada de rutas**: las paginas se importan de forma directa (bundle unico). A este tamano es aceptable; si crece, pasar a `loadComponent`.
+- **Borrado con `window.confirm`**: dialogo nativo, accesible pero no estilizable; si producto quiere un modal propio, habria que anadirlo sin romper el flujo.
+- **Guardas cubiertas por integracion**: la redireccion por 401/403 esta cubierta por el interceptor y por los componentes; desde la correccion D-09, `core/guards.spec.ts` verifica ademas la carga directa de `/register` (publica) y `/today` (protegida) con `GET /auth/me` a 401.
+
+## Correccion D-09 — carga directa de `/register` sin sesion (2026-12-01)
+
+Corregido el defecto D-09 de `revision-qa.md` sin tocar backend ni contrato: el interceptor de errores solo trata un `401` como "sesion expirada" cuando el cliente **ya tenia un usuario cargado** en `SessionState`. Un `401` sin usuario (el sondeo `GET /auth/me` al abrir `/register` o `/login`) ya no dispara `navigateByUrl('/login')`; la guarda decide: las rutas publicas siguen visibles y las protegidas siguen redirigiendo a `/login` mediante `guestGuard`/`taskGuard`/`adminGuard`.
+
+- Archivos: `frontend/src/app/core/auth.interceptor.ts` (condicion `session.user() !== null` en la rama `401`), `frontend/src/app/core/auth.interceptor.spec.ts` (nuevo caso: `401` del sondeo sin usuario no redirige) y `frontend/src/app/core/guards.spec.ts` (nuevo: carga directa de `/register` se queda en `/register`; `/today` sigue yendo a `/login`).
+- Decision tecnica: la deteccion se basa en el estado (usuario cargado) y no en la URL ni en el endpoint, de modo que no acopla el interceptor a rutas concretas y conserva el comportamiento de sesion expirada para rutas protegidas.
+
+Verificacion ejecutada:
+
+| Comando | Resultado exacto |
+| --- | --- |
+| `npm run lint` | exit 0. Backend sin salida; frontend `All files pass linting.` |
+| `npm run typecheck` | exit 0. Backend y frontend sin salida |
+| `npm test` | exit 0. Backend `tests 117 / suites 17 / pass 117 / fail 0`; frontend Vitest `Test Files 11 passed`, `Tests 48 passed` (45 previos + 3 nuevos) |
+| `npm run build` | exit 0. Backend `tsc -p tsconfig.build.json`; frontend `Initial total 357.56 kB` (93.12 kB estimados) |
+| Playwright MCP + `ng serve` con `page.route('/api/auth/me', 401)` | `/register` directo queda en `/register` (formulario visible) y el refresco tambien; `/today` sigue redirigiendo a `/login`. Solo errores de consola esperados (dos `401` de `/me`) |
+
 ## Estructura creada
 
 ```
@@ -395,10 +591,17 @@ habitude/
     test/health.test.ts        3 tests del endpoint (via app.inject)
   frontend/
     angular.json               workspace Angular 22 (build/serve/test/lint)
-    proxy.conf.json            dev: /api -> http://localhost:3000
+    proxy.conf.json            dev: /api -> http://localhost:3010
     eslint.config.js           generado por @angular-eslint/schematics
-    src/app/app.ts|html|css|spec.ts   shell minimo (sin UI de negocio)
-    src/index.html             lang="es", titulo "Habitude"
+    src/app/app.ts|html|css|spec.ts   shell: navegacion por rol y aviso de refresco
+    src/app/app.config.ts      HttpClient + interceptor de errores
+    src/app/app.routes.ts      rutas y guardas por rol / temporal
+    src/app/core/              modelos, fechas, sesion, interceptor, refresh y API
+    src/app/shared/            tarjeta de tarea compartida
+    src/app/features/          auth, today, tasks y admin
+    src/styles.css             estilos globales movil primero (360 px)
+    src/index.html             lang="es", manifest y theme-color
+    public/manifest.webmanifest + icon.svg   PWA basica sin service worker
 ```
 
 ## Slices implementados
@@ -410,7 +613,8 @@ habitude/
 | 3 | Modelo `tasks` + migracion, CRUD de tareas, completado idempotente, listado de pendientes con cursor, version/ultima escritura, rechazo de campos extra y guardas de acceso | Implementado |
 | 4 | Vista Hoy `GET /api/today` (regla de 8, vencidas primero, `hasMore`, validacion de `date` y guardas), sin UI | Implementado |
 | 5 | Cambio de contrasena propia y de temporal: verificacion de la actual, bloqueo, argon2id, invalidacion de las demas sesiones, limpieza de `must_change_password` y desbloqueo de tareas, sin UI | Implementado |
-| 6 a 7 | Administracion y pulido (UI, accesibilidad, PWA, E2E) | Pendientes (siguientes slices) |
+| 6 | Administracion de cuentas: listado, desbloqueo y restablecimiento con temporal (argon2id, cambio obligatorio e invalidacion de todas las sesiones), guardas de administrador, sin UI | Implementado |
+| 7 | Interfaz Angular responsive (login, registro, cambio de contrasena y temporal, Hoy, pendientes, tareas y administracion), accesibilidad, manifest PWA sin service worker y aviso de refresco por version | Implementado (UI); E2E con API/DB real, helmet/rate-limit y servido estatico pendientes de QA/backend |
 
 ## Configuracion de entorno
 
@@ -452,7 +656,7 @@ Arranque (resumen de `server.ts`): valida config → crea `PrismaClient` → reg
 7. **Logs pino** (integrado en Fastify) con nivel configurable y redaccion; no se registran objetos de error de conexion porque pueden contener la URL con credenciales. Los mensajes de operacion muestran solo host, puerto y nombre de base.
 8. **Lint**: ESLint 10 + `typescript-eslint` en backend; `angular-eslint` 22.6.0 en frontend (anadido con `ng add @angular-eslint/schematics@22`), con target `lint` en `angular.json`.
 9. **TypeScript 6.0.x** en ambos paquetes (hoisted una sola version), que es lo que genera Angular CLI 22 y esta soportado por `typescript-eslint` 8.72.
-10. **Dev del frontend** con `proxy.conf.json` (`/api` → `http://localhost:3000`), preparado para cuando existan pantallas; en produccion el Fastify servira el build (Slice posterior), por lo que no se configura CORS.
+10. **Dev del frontend** con `proxy.conf.json` (`/api` → `http://localhost:3010`), y `provideHttpClient` con base relativa `/api` para que el mismo build funcione detras de Fastify sin CORS ni cambios de origen.
 
 ## Verificacion ejecutada
 
@@ -490,16 +694,16 @@ Comprobaciones adicionales:
 
 - **Conexion y migracion validadas en local**: `db:check` OK y migracion aplicada en `MySQL 5.7.44`. Queda pendiente aplicar la misma migracion en la MariaDB 11.4 de produccion (el SQL es comun a ambos motores; no se ha probado contra MariaDB real). El arranque sigue siendo liveness (no readiness); cambiarlo requiere decision del arquitecto.
 - **Bootstrap pendiente de ejecutar en el arranque real**: el administrador se crea en el siguiente `npm run dev`. Si `ADMIN_PASSWORD` esta vacia, la temporal se muestra una vez; no se aprovisiono desde la sesion del agente para no exponer la credencial en la conversacion.
-- **`change-password` y administracion aun no implementados**: son los Slices 5 y 6. La guarda `requireTaskAccess` y el estado `must_change_password` ya estan preparados.
+- **`change-password` y administracion implementados**: Slices 5 y 6 en backend y su UI en el Slice 7. La guarda `requireTaskAccess` y el estado `must_change_password` siguen siendo la autoridad en servidor.
 - **`admin_slot` como `Unsupported`**: el esquema depende de que Prisma trate `Unsupported(...)? @unique` como columna mapeada; se verifico que `migrate diff` queda vacio, pero debe repetirse esa comprobacion al subir de version mayor de Prisma.
 - **Bloqueo no atomico**: `failed_attempts` se lee y se escribe en dos pasos; dos intentos simultaneos podrian perder una cuenta. A la escala de red local se acepta; si se quiere cerrar, pasar a un `UPDATE ... SET failed_attempts = failed_attempts + 1` atomico.
 - **Cookie persistente 400 dias**: es el maximo que respetan los navegadores; la sesion en base de datos no caduca. Si el navegador descarta la cookie, el usuario vuelve al formulario de acceso.
 - **Auditoria npm**: 12 avisos (9 moderate, 3 high) en toolchain de desarrollo (`prisma` CLI, ESLint/`typescript-eslint`). No afectan a dependencias de ejecucion; sin fix dentro de Prisma 6.
-- **Sin `@fastify/helmet`, rate-limit, estaticos ni catch-all SPA**: pendientes del Slice 7. El bloqueo por cuenta cubre parte de la fuerza bruta, pero falta la limitacion por IP.
+- **Sin `@fastify/helmet`, rate-limit, estaticos ni catch-all SPA**: siguen pendientes. El brief del Slice 7 cubrio solo la interfaz Angular (no se modifico el backend). El bloqueo por cuenta cubre parte de la fuerza bruta, pero falta la limitacion por IP.
 - **Tests sin base de datos en CI**: la suite usa repositorios en memoria y reloj falso; la unicidad del administrador y la migracion se verificaron manualmente contra MySQL 5.7.44 (no queda automatizado).
 - **`openapi.yaml` desactualizado en `servers`**: declara `localhost:3000` mientras la API usa `PORT=3010`. No se modifica por ser documentacion del arquitecto.
 - **Windows**: `npm install`/`prisma generate` falla con `EPERM` si un proceso Node tiene cargado `query_engine-windows.dll.node` (ocurrio con un `npm run dev` previo). Solucion: detener ese proceso y repetir.
-- **Frontend sin funcionalidad**: solo shell. `npm run dev:frontend` sirve en 4200 con proxy a la API en 3010.
+- **Frontend implementado en el Slice 7**: pantallas de acceso, cambio de contrasena, Hoy, pendientes, tareas y administracion. `npm run dev:frontend` sirve en 4200 con proxy a la API en 3010. El servido del build por Fastify sigue pendiente.
 - **Sin Docker ni despliegue**: fuera de alcance de estos slices.
 
 ## Como lo usa el usuario

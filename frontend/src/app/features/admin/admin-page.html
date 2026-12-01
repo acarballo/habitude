@@ -1,0 +1,81 @@
+<section class="page" aria-labelledby="admin-title">
+  <div class="page-header">
+    <div>
+      <h1 id="admin-title">Cuentas</h1>
+      <p class="subtitle">Solo administracion: aqui no se muestran ni gestionan tareas.</p>
+    </div>
+    <button type="button" class="secondary" (click)="load()" [disabled]="loading()">
+      Actualizar
+    </button>
+  </div>
+
+  @if (statusMessage(); as message) {
+    <p class="status-message" role="status">{{ message }}</p>
+  }
+
+  @if (temporary(); as temp) {
+    <div class="temporary-password" role="alert" aria-labelledby="temporary-title">
+      <h2 id="temporary-title">Contrasena temporal para {{ temp.email }}</h2>
+      <p>
+        Comunicasela al usuario fuera de la aplicacion. Se muestra una sola vez y no se guarda en
+        este navegador.
+      </p>
+      <code>{{ temp.password }}</code>
+      <div class="actions">
+        <button type="button" class="secondary" (click)="dismissTemporary()">
+          Ya la he copiado, ocultar
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (loading()) {
+    <p role="status">Cargando cuentas...</p>
+  } @else {
+    @if (error(); as message) {
+      <div class="error-state" role="alert">
+        <p>{{ message }}</p>
+        <button type="button" class="secondary" (click)="load()">Reintentar</button>
+      </div>
+    }
+
+    @if (accounts().length === 0) {
+      <div class="card empty-state">
+        <p>No hay cuentas registradas.</p>
+      </div>
+    } @else {
+      <ul class="account-list">
+        @for (account of accounts(); track account.id) {
+          <li class="account">
+            <p class="account-email">{{ account.email }}</p>
+            <p class="account-meta">
+              <span class="tag">{{ account.locked ? 'Bloqueada' : 'Activa' }}</span>
+              @if (account.mustChangePassword) {
+                <span class="tag">Cambio de contrasena pendiente</span>
+              }
+            </p>
+            <div class="actions">
+              <button
+                type="button"
+                [disabled]="!account.locked || busyId() === account.id"
+                (click)="unlock(account)"
+                [attr.aria-label]="'Desbloquear ' + account.email"
+              >
+                Desbloquear
+              </button>
+              <button
+                type="button"
+                class="secondary"
+                [disabled]="busyId() === account.id"
+                (click)="resetPassword(account)"
+                [attr.aria-label]="'Restablecer contrasena de ' + account.email"
+              >
+                Restablecer contrasena
+              </button>
+            </div>
+          </li>
+        }
+      </ul>
+    }
+  }
+</section>

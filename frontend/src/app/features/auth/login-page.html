@@ -1,0 +1,44 @@
+<section class="auth-card" aria-labelledby="login-title">
+  <h1 id="login-title">Iniciar sesion</h1>
+  <p class="hint">Accede a tus tareas desde la red local.</p>
+
+  <form (submit)="onSubmit($event)" novalidate>
+    @if (formError(); as message) {
+      <p class="form-error" role="alert">{{ message }}</p>
+    }
+
+    <div class="field">
+      <label for="login-email">Email</label>
+      <input
+        id="login-email"
+        type="email"
+        autocomplete="email"
+        [formField]="form.email"
+        [attr.aria-invalid]="emailError() !== null"
+        [attr.aria-describedby]="emailError() !== null ? 'login-email-error' : null"
+      />
+      @if (emailError(); as message) {
+        <p id="login-email-error" class="field-error" role="alert">{{ message }}</p>
+      }
+    </div>
+
+    <div class="field">
+      <label for="login-password">Contrasena</label>
+      <input
+        id="login-password"
+        type="password"
+        autocomplete="current-password"
+        [formField]="form.password"
+        [attr.aria-invalid]="passwordError() !== null"
+        [attr.aria-describedby]="passwordError() !== null ? 'login-password-error' : null"
+      />
+      @if (passwordError(); as message) {
+        <p id="login-password-error" class="field-error" role="alert">{{ message }}</p>
+      }
+    </div>
+
+    <button type="submit" class="primary">Entrar</button>
+  </form>
+
+  <p class="switch">No tienes cuenta? <a routerLink="/register">Crear una cuenta</a></p>
+</section>

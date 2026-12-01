@@ -1,0 +1,19 @@
+{
+  "name": "Habitude",
+  "short_name": "Habitude",
+  "lang": "es",
+  "description": "Gestor personal de tareas puntuales con vista Hoy.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f4f5",
+  "theme_color": "#1d4ed8",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,5 +1,34 @@
-<main class="app-shell">
-  <h1>{{ title() }}</h1>
-  <p>Tareas puntuales con vista Hoy. La interfaz funcional se construye en los siguientes slices.</p>
+<a class="skip-link" href="#contenido">Saltar al contenido</a>
+
+<header class="app-topbar">
+  <span class="app-brand">{{ title }}</span>
+
+  @if (user(); as currentUser) {
+    <nav class="app-nav" aria-label="Navegacion principal">
+      @if (currentUser.isAdmin) {
+        <a routerLink="/admin" routerLinkActive="active" ariaCurrentWhenActive="page">Cuentas</a>
+      }
+      @if (!currentUser.isAdmin && !currentUser.mustChangePassword) {
+        <a routerLink="/today" routerLinkActive="active" ariaCurrentWhenActive="page">Hoy</a>
+        <a routerLink="/pending" routerLinkActive="active" ariaCurrentWhenActive="page"
+          >Pendientes</a
+        >
+      }
+      <a routerLink="/change-password" routerLinkActive="active" ariaCurrentWhenActive="page"
+        >Contrasena</a
+      >
+      <button type="button" (click)="logout()">Cerrar sesion</button>
+    </nav>
+  }
+</header>
+
+@if (notice(); as message) {
+  <div class="refresh-banner" role="status">
+    <p>{{ message }}</p>
+    <button type="button" class="secondary" (click)="dismissNotice()">Descartar</button>
+  </div>
+}
+
+<main id="contenido" class="app-main">
   <router-outlet />
 </main>

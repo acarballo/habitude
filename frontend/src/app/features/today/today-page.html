@@ -1,0 +1,58 @@
+<section class="page" aria-labelledby="today-title">
+  <div class="page-header">
+    <div>
+      <h1 id="today-title">Hoy</h1>
+      <p class="subtitle">{{ dayLabel() }}</p>
+    </div>
+    <div class="actions">
+      <button type="button" class="secondary" (click)="load()" [disabled]="loading()">
+        Actualizar
+      </button>
+      <a class="button primary" routerLink="/tasks/new">Nueva tarea</a>
+    </div>
+  </div>
+
+  @if (loading()) {
+    <p role="status">Cargando tareas de hoy...</p>
+  } @else if (error(); as message) {
+    <div class="error-state" role="alert">
+      <p>{{ message }}</p>
+      <button type="button" class="secondary" (click)="load()">Reintentar</button>
+    </div>
+  } @else {
+    @if (hasMore()) {
+      <div class="notice" role="status">
+        <p class="announcement">Hay mas tareas para hoy.</p>
+        <a routerLink="/pending">Ver todas las pendientes</a>
+      </div>
+    }
+
+    @if (tasks().length === 0) {
+      <div class="card empty-state">
+        <h2>No tienes tareas para hoy</h2>
+        <p>Puedes crear una tarea o ver todas tus pendientes.</p>
+        <div class="actions">
+          <a class="button primary" routerLink="/tasks/new">Nueva tarea</a>
+          <a class="button secondary" routerLink="/pending">Ver todas las pendientes</a>
+        </div>
+      </div>
+    } @else {
+      <ul class="task-list">
+        @for (task of tasks(); track task.id) {
+          <li>
+            <app-task-item
+              [task]="task"
+              [day]="day()"
+              (complete)="complete($event)"
+              (remove)="remove($event)"
+            />
+          </li>
+        }
+      </ul>
+    }
+
+    <div class="actions">
+      <a routerLink="/pending">Ver todas las pendientes</a>
+    </div>
+  }
+</section>
